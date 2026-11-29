@@ -19,8 +19,12 @@ using namespace std;
 #include <srs_app_forward.hpp>
 #include <srs_app_hls.hpp>
 #include <srs_app_http_hooks.hpp>
+#include <srs_app_http_source.hpp>
 #include <srs_app_ng_exec.hpp>
 #include <srs_app_rtc_source.hpp>
+#ifdef SRS_RTSP
+#include <srs_app_rtsp_source.hpp>
+#endif
 #include <srs_app_server.hpp>
 #include <srs_app_statistic.hpp>
 #include <srs_app_stream_token.hpp>
@@ -296,7 +300,7 @@ srs_error_t SrsMessageQueue::dump_packets(int max_count, SrsMediaPacket **pmsgs,
     return err;
 }
 
-srs_error_t SrsMessageQueue::dump_packets(ISrsLiveConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm ag)
+srs_error_t SrsMessageQueue::dump_packets(ISrsMediaConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm ag)
 {
     srs_error_t err = srs_success;
 
@@ -381,57 +385,37 @@ ISrsWakable::~ISrsWakable()
 {
 }
 
-ISrsLiveConsumer::ISrsLiveConsumer()
+ISrsMediaConsumer::ISrsMediaConsumer()
 {
 }
 
-ISrsLiveConsumer::~ISrsLiveConsumer()
+ISrsMediaConsumer::~ISrsMediaConsumer()
 {
 }
 
-SrsLiveConsumer::SrsLiveConsumer(ISrsLiveSource *s)
+SrsMediaConsumer::SrsMediaConsumer()
 {
-    source_ = s;
-    paused_ = false;
     jitter_ = new SrsRtmpJitter();
     queue_ = new SrsMessageQueue();
-    should_update_source_id_ = false;
-
-#ifdef SRS_PERF_QUEUE_COND_WAIT
-    mw_wait_ = srs_cond_new();
-    mw_min_msgs_ = 0;
-    mw_duration_ = 0;
-    mw_waiting_ = false;
-#endif
 }
 
-SrsLiveConsumer::~SrsLiveConsumer()
+SrsMediaConsumer::~SrsMediaConsumer()
 {
-    source_->on_consumer_destroy(this);
     srs_freep(jitter_);
     srs_freep(queue_);
-
-#ifdef SRS_PERF_QUEUE_COND_WAIT
-    srs_cond_destroy(mw_wait_);
-#endif
 }
 
-void SrsLiveConsumer::set_queue_size(srs_utime_t queue_size)
+void SrsMediaConsumer::set_queue_size(srs_utime_t queue_size)
 {
     queue_->set_queue_size(queue_size);
 }
 
-void SrsLiveConsumer::update_source_id()
-{
-    should_update_source_id_ = true;
-}
-
-int64_t SrsLiveConsumer::get_time()
+int64_t SrsMediaConsumer::get_time()
 {
     return jitter_->get_time();
 }
 
-srs_error_t SrsLiveConsumer::enqueue(SrsMediaPacket *shared_msg, bool atc, SrsRtmpJitterAlgorithm ag)
+srs_error_t SrsMediaConsumer::enqueue(SrsMediaPacket *shared_msg, bool atc, SrsRtmpJitterAlgorithm ag)
 {
     srs_error_t err = srs_success;
 
@@ -445,6 +429,63 @@ srs_error_t SrsLiveConsumer::enqueue(SrsMediaPacket *shared_msg, bool atc, SrsRt
 
     if ((err = queue_->enqueue(msg, NULL)) != srs_success) {
         return srs_error_wrap(err, "enqueue message");
+    }
+
+    return err;
+}
+
+srs_error_t SrsMediaConsumer::dump_packets(SrsMessageArray *msgs, int &count)
+{
+    srs_error_t err = srs_success;
+
+    srs_assert(count >= 0);
+    srs_assert(msgs->max_ > 0);
+
+    int max = count ? srs_min(count, msgs->max_) : msgs->max_;
+
+    count = 0;
+
+    if ((err = queue_->dump_packets(max, msgs->msgs_, count)) != srs_success) {
+        return srs_error_wrap(err, "dump packets");
+    }
+
+    return err;
+}
+
+SrsRtmpConsumer::SrsRtmpConsumer(ISrsRtmpSource *s)
+{
+    source_ = s;
+    paused_ = false;
+    should_update_source_id_ = false;
+
+#ifdef SRS_PERF_QUEUE_COND_WAIT
+    mw_wait_ = srs_cond_new();
+    mw_min_msgs_ = 0;
+    mw_duration_ = 0;
+    mw_waiting_ = false;
+#endif
+}
+
+SrsRtmpConsumer::~SrsRtmpConsumer()
+{
+    source_->on_consumer_destroy(this);
+
+#ifdef SRS_PERF_QUEUE_COND_WAIT
+    srs_cond_destroy(mw_wait_);
+#endif
+}
+
+void SrsRtmpConsumer::update_source_id()
+{
+    should_update_source_id_ = true;
+}
+
+srs_error_t SrsRtmpConsumer::enqueue(SrsMediaPacket *shared_msg, bool atc, SrsRtmpJitterAlgorithm ag)
+{
+    srs_error_t err = srs_success;
+
+    if ((err = SrsMediaConsumer::enqueue(shared_msg, atc, ag)) != srs_success) {
+        return err;
     }
 
 #ifdef SRS_PERF_QUEUE_COND_WAIT
@@ -473,35 +514,23 @@ srs_error_t SrsLiveConsumer::enqueue(SrsMediaPacket *shared_msg, bool atc, SrsRt
     return err;
 }
 
-srs_error_t SrsLiveConsumer::dump_packets(SrsMessageArray *msgs, int &count)
+srs_error_t SrsRtmpConsumer::dump_packets(SrsMessageArray *msgs, int &count)
 {
-    srs_error_t err = srs_success;
-
-    srs_assert(count >= 0);
-    srs_assert(msgs->max_ > 0);
-
-    int max = count ? srs_min(count, msgs->max_) : msgs->max_;
-
-    count = 0;
-
     if (should_update_source_id_) {
         srs_trace("update source_id=%s/%s", source_->source_id().c_str(), source_->pre_source_id().c_str());
         should_update_source_id_ = false;
     }
 
     if (paused_) {
-        return err;
+        count = 0;
+        return srs_success;
     }
 
-    if ((err = queue_->dump_packets(max, msgs->msgs_, count)) != srs_success) {
-        return srs_error_wrap(err, "dump packets");
-    }
-
-    return err;
+    return SrsMediaConsumer::dump_packets(msgs, count);
 }
 
 #ifdef SRS_PERF_QUEUE_COND_WAIT
-void SrsLiveConsumer::wait(int nb_msgs, srs_utime_t msgs_duration)
+void SrsRtmpConsumer::wait(int nb_msgs, srs_utime_t msgs_duration)
 {
     if (paused_) {
         srs_usleep(SRS_CONSTS_RTMP_PULSE);
@@ -525,7 +554,7 @@ void SrsLiveConsumer::wait(int nb_msgs, srs_utime_t msgs_duration)
 }
 #endif
 
-srs_error_t SrsLiveConsumer::on_play_client_pause(bool is_pause)
+srs_error_t SrsRtmpConsumer::on_play_client_pause(bool is_pause)
 {
     srs_error_t err = srs_success;
 
@@ -535,7 +564,7 @@ srs_error_t SrsLiveConsumer::on_play_client_pause(bool is_pause)
     return err;
 }
 
-void SrsLiveConsumer::wakeup()
+void SrsRtmpConsumer::wakeup()
 {
 #ifdef SRS_PERF_QUEUE_COND_WAIT
     if (mw_waiting_) {
@@ -577,6 +606,11 @@ void SrsGopCache::set(bool v)
 void SrsGopCache::set_gop_cache_max_frames(int v)
 {
     gop_cache_max_frames_ = v;
+}
+
+int SrsGopCache::gop_cache_max_frames()
+{
+    return gop_cache_max_frames_;
 }
 
 bool SrsGopCache::enabled()
@@ -655,7 +689,7 @@ void SrsGopCache::clear()
     wait_keyframe_ = false;
 }
 
-srs_error_t SrsGopCache::dump(ISrsLiveConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm jitter_algorithm)
+srs_error_t SrsGopCache::dump(ISrsMediaConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm jitter_algorithm)
 {
     srs_error_t err = srs_success;
 
@@ -693,11 +727,11 @@ bool SrsGopCache::pure_audio()
     return cached_video_count_ == 0;
 }
 
-ISrsLiveSourceHandler::ISrsLiveSourceHandler()
+ISrsRtmpSourceHandler::ISrsRtmpSourceHandler()
 {
 }
 
-ISrsLiveSourceHandler::~ISrsLiveSourceHandler()
+ISrsRtmpSourceHandler::~ISrsRtmpSourceHandler()
 {
 }
 
@@ -796,9 +830,11 @@ ISrsOriginHub::~ISrsOriginHub()
 
 SrsOriginHub::SrsOriginHub()
 {
-    source_ = NULL;
     req_ = NULL;
     is_active_ = false;
+    atc_ = false;
+    stream_die_at_ = 0;
+    meta_ = new SrsMetaCache();
 
     hls_ = new SrsHls();
     dash_ = new SrsDash();
@@ -811,6 +847,7 @@ SrsOriginHub::SrsOriginHub()
     config_ = _srs_config;
     stat_ = _srs_stat;
     hooks_ = _srs_hooks;
+    clk_ = _srs_clock;
 }
 
 void SrsOriginHub::assemble()
@@ -820,6 +857,9 @@ void SrsOriginHub::assemble()
     encoder_->assemble();
     ng_exec_->assemble();
     config_->subscribe(this);
+
+    // So a new hub is not dead at once.
+    stream_die_at_ = clk_->now();
 }
 
 SrsOriginHub::~SrsOriginHub()
@@ -841,19 +881,23 @@ SrsOriginHub::~SrsOriginHub()
     srs_freep(dvr_);
     srs_freep(encoder_);
 
+    srs_freep(meta_);
+    srs_freep(req_);
+
     config_ = NULL;
     stat_ = NULL;
     hooks_ = NULL;
+    clk_ = NULL;
 }
 
-// Called after fetch_or_create puts the source in the pool (see PR 4449), so it must not switch
-// coroutines, or other coroutines could create a duplicate source for the stream.
-srs_error_t SrsOriginHub::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsRequest *r)
+// Called after fetch_or_create puts the hub in the pool (see PR 4449), so it must not switch
+// coroutines, or other coroutines could create a duplicate hub for the stream.
+srs_error_t SrsOriginHub::initialize(ISrsRequest *r)
 {
     srs_error_t err = srs_success;
 
-    req_ = r;
-    source_ = s.get();
+    srs_freep(req_);
+    req_ = r->copy();
 
     if ((err = hls_->initialize(this, req_)) != srs_success) {
         return srs_error_wrap(err, "hls initialize");
@@ -874,6 +918,7 @@ void SrsOriginHub::dispose()
 {
     hls_->dispose();
     dash_->dispose();
+    meta_->dispose();
 }
 
 srs_error_t SrsOriginHub::cycle()
@@ -891,11 +936,6 @@ srs_error_t SrsOriginHub::cycle()
     return err;
 }
 
-bool SrsOriginHub::active()
-{
-    return is_active_;
-}
-
 srs_utime_t SrsOriginHub::cleanup_delay()
 {
     srs_utime_t hls_delay = hls_->cleanup_delay();
@@ -903,9 +943,26 @@ srs_utime_t SrsOriginHub::cleanup_delay()
     return srs_max(hls_delay, dash_delay);
 }
 
-srs_error_t SrsOriginHub::on_meta_data(SrsMediaPacket *shared_metadata, SrsOnMetaDataPacket *packet)
+bool SrsOriginHub::stream_is_dead()
+{
+    if (is_active_) {
+        return false;
+    }
+
+    return clk_->now() >= stream_die_at_ + srs_max(SRS_SOURCE_CLEANUP, cleanup_delay());
+}
+
+void SrsOriginHub::update_auth(ISrsRequest *r)
+{
+    req_->update_auth(r);
+}
+
+srs_error_t SrsOriginHub::on_meta_data(SrsMediaPacket *shared_metadata)
 {
     srs_error_t err = srs_success;
+
+    atc_ = config_->get_atc(req_->vhost_);
+    meta_->update_data(shared_metadata);
 
     if (true) {
         std::vector<ISrsForwarder *>::iterator it;
@@ -925,12 +982,11 @@ srs_error_t SrsOriginHub::on_meta_data(SrsMediaPacket *shared_metadata, SrsOnMet
     return err;
 }
 
-srs_error_t SrsOriginHub::on_audio(SrsMediaPacket *shared_audio)
+srs_error_t SrsOriginHub::on_audio(SrsMediaPacket *shared_audio, SrsRtmpFormat *format)
 {
     srs_error_t err = srs_success;
 
     SrsMediaPacket *msg = shared_audio;
-    SrsRtmpFormat *format = source_->format();
 
     if (format->is_aac_sequence_header() || format->is_mp3_sequence_header()) {
         srs_assert(format->acodec_);
@@ -979,7 +1035,7 @@ srs_error_t SrsOriginHub::on_audio(SrsMediaPacket *shared_audio)
             hls_->on_unpublish();
             srs_freep(err);
         } else if (srs_config_hls_is_on_error_continue(hls_error_strategy)) {
-            if (srs_hls_can_continue(srs_error_code(err), source_->meta()->ash(), msg)) {
+            if (srs_hls_can_continue(srs_error_code(err), meta_->ash(), msg)) {
                 srs_freep(err);
             } else {
                 return srs_error_wrap(err, "hls: audio");
@@ -1011,15 +1067,37 @@ srs_error_t SrsOriginHub::on_audio(SrsMediaPacket *shared_audio)
         }
     }
 
+    bool is_sequence_header = format->is_aac_sequence_header() || format->is_mp3_sequence_header();
+    if (is_sequence_header || !meta_->ash()) {
+        if ((err = meta_->update_ash(msg)) != srs_success) {
+            return srs_error_wrap(err, "meta consume audio");
+        }
+    }
+
+    if (!is_sequence_header && atc_) {
+        if (meta_->ash()) {
+            meta_->ash()->timestamp_ = msg->timestamp_;
+        }
+        if (meta_->data()) {
+            meta_->data()->timestamp_ = msg->timestamp_;
+        }
+    }
+
     return err;
 }
 
-srs_error_t SrsOriginHub::on_video(SrsMediaPacket *shared_video, bool is_sequence_header)
+srs_error_t SrsOriginHub::on_video(SrsMediaPacket *shared_video, SrsRtmpFormat *format, bool is_sequence_header)
 {
     srs_error_t err = srs_success;
 
     SrsMediaPacket *msg = shared_video;
-    SrsRtmpFormat *format = source_->format();
+
+    if (is_sequence_header) {
+        meta_->vsh_format()->avc_parse_sps_ = format->avc_parse_sps_;
+        if ((err = meta_->update_vsh(msg)) != srs_success) {
+            return srs_error_wrap(err, "meta update video");
+        }
+    }
 
     if (format->is_avc_sequence_header()) {
         SrsVideoCodecConfig *c = format->vcodec_;
@@ -1055,7 +1133,7 @@ srs_error_t SrsOriginHub::on_video(SrsMediaPacket *shared_video, bool is_sequenc
             hls_->on_unpublish();
             srs_freep(err);
         } else if (srs_config_hls_is_on_error_continue(hls_error_strategy)) {
-            if (srs_hls_can_continue(srs_error_code(err), source_->meta()->vsh(), msg)) {
+            if (srs_hls_can_continue(srs_error_code(err), meta_->vsh(), msg)) {
                 srs_freep(err);
             } else {
                 return srs_error_wrap(err, "hls: video");
@@ -1087,12 +1165,28 @@ srs_error_t SrsOriginHub::on_video(SrsMediaPacket *shared_video, bool is_sequenc
         }
     }
 
+    if (!is_sequence_header && atc_) {
+        if (meta_->vsh()) {
+            meta_->vsh()->timestamp_ = msg->timestamp_;
+        }
+        if (meta_->data()) {
+            meta_->data()->timestamp_ = msg->timestamp_;
+        }
+    }
+
     return err;
 }
 
 srs_error_t SrsOriginHub::on_publish()
 {
     srs_error_t err = srs_success;
+
+    is_active_ = true;
+    atc_ = config_->get_atc(req_->vhost_);
+
+    // Reset the metadata cache, for VLC when the stream is disabled and enabled.
+    // @see https://github.com/ossrs/srs/issues/1630#issuecomment-597979448
+    meta_->clear();
 
     if ((err = create_forwarders()) != srs_success) {
         return srs_error_wrap(err, "create forwarders");
@@ -1121,14 +1215,13 @@ srs_error_t SrsOriginHub::on_publish()
         return srs_error_wrap(err, "exec publish");
     }
 
-    is_active_ = true;
-
     return err;
 }
 
 void SrsOriginHub::on_unpublish()
 {
     is_active_ = false;
+    stream_die_at_ = clk_->now();
 
     destroy_forwarders();
 
@@ -1144,9 +1237,9 @@ srs_error_t SrsOriginHub::on_forwarder_start(SrsForwarder *forwarder)
 {
     srs_error_t err = srs_success;
 
-    SrsMediaPacket *cache_metadata = source_->meta()->data();
-    SrsMediaPacket *cache_sh_video = source_->meta()->vsh();
-    SrsMediaPacket *cache_sh_audio = source_->meta()->ash();
+    SrsMediaPacket *cache_metadata = meta_->data();
+    SrsMediaPacket *cache_sh_video = meta_->vsh();
+    SrsMediaPacket *cache_sh_audio = meta_->ash();
 
     // A forwarder enabled by reload never gets the metadata and sequence headers in the stream.
     if (cache_metadata && (err = forwarder->on_meta_data(cache_metadata)) != srs_success) {
@@ -1166,9 +1259,9 @@ srs_error_t SrsOriginHub::on_dvr_request_sh()
 {
     srs_error_t err = srs_success;
 
-    SrsMediaPacket *cache_metadata = source_->meta()->data();
-    SrsMediaPacket *cache_sh_video = source_->meta()->vsh();
-    SrsMediaPacket *cache_sh_audio = source_->meta()->ash();
+    SrsMediaPacket *cache_metadata = meta_->data();
+    SrsMediaPacket *cache_sh_video = meta_->vsh();
+    SrsMediaPacket *cache_sh_audio = meta_->ash();
 
     // A DVR started by reload never gets the metadata and sequence headers in the stream.
     if (cache_metadata && (err = dvr_->on_meta_data(cache_metadata)) != srs_success) {
@@ -1176,13 +1269,13 @@ srs_error_t SrsOriginHub::on_dvr_request_sh()
     }
 
     if (cache_sh_video) {
-        if ((err = dvr_->on_video(cache_sh_video, source_->meta()->vsh_format())) != srs_success) {
+        if ((err = dvr_->on_video(cache_sh_video, meta_->vsh_format())) != srs_success) {
             return srs_error_wrap(err, "dvr video");
         }
     }
 
     if (cache_sh_audio) {
-        if ((err = dvr_->on_audio(cache_sh_audio, source_->meta()->ash_format())) != srs_success) {
+        if ((err = dvr_->on_audio(cache_sh_audio, meta_->ash_format())) != srs_success) {
             return srs_error_wrap(err, "dvr audio");
         }
     }
@@ -1194,16 +1287,16 @@ srs_error_t SrsOriginHub::on_hls_request_sh()
 {
     srs_error_t err = srs_success;
 
-    SrsMediaPacket *cache_sh_video = source_->meta()->vsh();
+    SrsMediaPacket *cache_sh_video = meta_->vsh();
     if (cache_sh_video) {
-        if ((err = hls_->on_video(cache_sh_video, source_->meta()->vsh_format())) != srs_success) {
+        if ((err = hls_->on_video(cache_sh_video, meta_->vsh_format())) != srs_success) {
             return srs_error_wrap(err, "hls video");
         }
     }
 
-    SrsMediaPacket *cache_sh_audio = source_->meta()->ash();
+    SrsMediaPacket *cache_sh_audio = meta_->ash();
     if (cache_sh_audio) {
-        if ((err = hls_->on_audio(cache_sh_audio, source_->meta()->ash_format())) != srs_success) {
+        if ((err = hls_->on_audio(cache_sh_audio, meta_->ash_format())) != srs_success) {
             return srs_error_wrap(err, "hls audio");
         }
     }
@@ -1215,16 +1308,16 @@ srs_error_t SrsOriginHub::on_dash_request_sh()
 {
     srs_error_t err = srs_success;
 
-    SrsMediaPacket *cache_sh_video = source_->meta()->vsh();
+    SrsMediaPacket *cache_sh_video = meta_->vsh();
     if (cache_sh_video) {
-        if ((err = dash_->on_video(cache_sh_video, source_->meta()->vsh_format())) != srs_success) {
+        if ((err = dash_->on_video(cache_sh_video, meta_->vsh_format())) != srs_success) {
             return srs_error_wrap(err, "dash video");
         }
     }
 
-    SrsMediaPacket *cache_sh_audio = source_->meta()->ash();
+    SrsMediaPacket *cache_sh_audio = meta_->ash();
     if (cache_sh_audio) {
-        if ((err = dash_->on_audio(cache_sh_audio, source_->meta()->ash_format())) != srs_success) {
+        if ((err = dash_->on_audio(cache_sh_audio, meta_->ash_format())) != srs_success) {
             return srs_error_wrap(err, "dash audio");
         }
     }
@@ -1389,7 +1482,7 @@ SrsFormat *SrsMetaCache::ash_format()
     return aformat_;
 }
 
-srs_error_t SrsMetaCache::dumps(ISrsLiveConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm ag, bool dm, bool ds)
+srs_error_t SrsMetaCache::dumps(ISrsMediaConsumer *consumer, bool atc, SrsRtmpJitterAlgorithm ag, bool dm, bool ds)
 {
     srs_error_t err = srs_success;
 
@@ -1502,6 +1595,12 @@ srs_error_t SrsMetaCache::update_data(SrsMessageHeader *header, SrsOnMetaDataPac
     return err;
 }
 
+void SrsMetaCache::update_data(SrsMediaPacket *msg)
+{
+    srs_freep(meta_);
+    meta_ = msg->copy();
+}
+
 srs_error_t SrsMetaCache::update_ash(SrsMediaPacket *msg)
 {
     srs_freep(audio_);
@@ -1518,45 +1617,52 @@ srs_error_t SrsMetaCache::update_vsh(SrsMediaPacket *msg)
     return vformat_->on_video(msg);
 }
 
-ISrsLiveSourceManager::ISrsLiveSourceManager()
+ISrsRtmpSourceManager::ISrsRtmpSourceManager()
 {
 }
 
-ISrsLiveSourceManager::~ISrsLiveSourceManager()
+ISrsRtmpSourceManager::~ISrsRtmpSourceManager()
 {
 }
 
-SrsLiveSourceManager *_srs_sources = NULL;
+SrsRtmpSourceManager *_srs_rtmp_sources = NULL;
 
-SrsLiveSourceManager::SrsLiveSourceManager()
+SrsRtmpSourceManager::SrsRtmpSourceManager()
 {
     lock_ = srs_mutex_new();
     timer_ = NULL;
+    viewer_handler_ = NULL;
 
     app_factory_ = _srs_app_factory;
     stream_publish_tokens_ = _srs_stream_publish_tokens;
 }
 
-void SrsLiveSourceManager::assemble()
+void SrsRtmpSourceManager::assemble()
 {
     timer_ = app_factory_->create_hourglass("sources", this, 1 * SRS_UTIME_SECONDS);
 }
 
-SrsLiveSourceManager::~SrsLiveSourceManager()
+SrsRtmpSourceManager::~SrsRtmpSourceManager()
 {
     srs_mutex_destroy(lock_);
     srs_freep(timer_);
+    viewer_handler_ = NULL;
 
     app_factory_ = NULL;
     stream_publish_tokens_ = NULL;
 }
 
-srs_error_t SrsLiveSourceManager::initialize()
+srs_error_t SrsRtmpSourceManager::initialize()
 {
     return setup_ticks();
 }
 
-srs_error_t SrsLiveSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<SrsLiveSource> &pps)
+void SrsRtmpSourceManager::set_viewer_handler(ISrsStreamViewerHandler *v)
+{
+    viewer_handler_ = v;
+}
+
+srs_error_t SrsRtmpSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<SrsRtmpSource> &pps)
 {
     srs_error_t err = srs_success;
 
@@ -1568,14 +1674,15 @@ srs_error_t SrsLiveSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<S
         SrsLocker(&lock_);
 
         string stream_url = r->get_stream_url();
-        std::map<std::string, SrsSharedPtr<SrsLiveSource> >::iterator it = pool_.find(stream_url);
+        std::map<std::string, SrsSharedPtr<SrsRtmpSource> >::iterator it = pool_.find(stream_url);
 
         if (it != pool_.end()) {
-            SrsSharedPtr<SrsLiveSource> &source = it->second;
+            SrsSharedPtr<SrsRtmpSource> &source = it->second;
             pps = source;
         } else {
-            SrsSharedPtr<SrsLiveSource> source = app_factory_->create_live_source();
-            srs_trace("new live source, stream_url=%s, dead=%d", stream_url.c_str(), source->stream_is_dead());
+            SrsSharedPtr<SrsRtmpSource> source = app_factory_->create_rtmp_source();
+            source->set_viewer_handler(viewer_handler_);
+            srs_trace("new rtmp source, stream_url=%s, dead=%d", stream_url.c_str(), source->stream_is_dead());
             pps = source;
 
             r->on_source_created();
@@ -1587,7 +1694,7 @@ srs_error_t SrsLiveSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<S
 
     if (created && (err = pps->initialize(pps, r)) != srs_success) {
         // Drop the half built source, or the next client gets it without initialize.
-        std::map<std::string, SrsSharedPtr<SrsLiveSource> >::iterator it = pool_.find(r->get_stream_url());
+        std::map<std::string, SrsSharedPtr<SrsRtmpSource> >::iterator it = pool_.find(r->get_stream_url());
         if (it != pool_.end() && it->second.get() == pps.get()) {
             pool_.erase(it);
         }
@@ -1602,7 +1709,7 @@ srs_error_t SrsLiveSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<S
     return err;
 }
 
-SrsSharedPtr<SrsLiveSource> SrsLiveSourceManager::fetch(ISrsRequest *r)
+SrsSharedPtr<SrsRtmpSource> SrsRtmpSourceManager::fetch(ISrsRequest *r)
 {
     // The lock guards against coroutine switches.
     // @bug https://github.com/ossrs/srs/issues/1230
@@ -1610,27 +1717,27 @@ SrsSharedPtr<SrsLiveSource> SrsLiveSourceManager::fetch(ISrsRequest *r)
     SrsLocker(&lock_);
 
     string stream_url = r->get_stream_url();
-    std::map<std::string, SrsSharedPtr<SrsLiveSource> >::iterator it = pool_.find(stream_url);
+    std::map<std::string, SrsSharedPtr<SrsRtmpSource> >::iterator it = pool_.find(stream_url);
 
     if (it == pool_.end()) {
-        return SrsSharedPtr<SrsLiveSource>(NULL);
+        return SrsSharedPtr<SrsRtmpSource>(NULL);
     }
 
-    SrsSharedPtr<SrsLiveSource> &source = it->second;
+    SrsSharedPtr<SrsRtmpSource> &source = it->second;
     return source;
 }
 
-void SrsLiveSourceManager::dispose()
+void SrsRtmpSourceManager::dispose()
 {
-    std::map<std::string, SrsSharedPtr<SrsLiveSource> >::iterator it;
+    std::map<std::string, SrsSharedPtr<SrsRtmpSource> >::iterator it;
     for (it = pool_.begin(); it != pool_.end(); ++it) {
-        SrsSharedPtr<SrsLiveSource> &source = it->second;
+        SrsSharedPtr<SrsRtmpSource> &source = it->second;
         source->dispose();
     }
     return;
 }
 
-srs_error_t SrsLiveSourceManager::setup_ticks()
+srs_error_t SrsRtmpSourceManager::setup_ticks()
 {
     srs_error_t err = srs_success;
 
@@ -1645,20 +1752,13 @@ srs_error_t SrsLiveSourceManager::setup_ticks()
     return err;
 }
 
-srs_error_t SrsLiveSourceManager::notify(int event, srs_utime_t interval, srs_utime_t tick)
+srs_error_t SrsRtmpSourceManager::notify(int event, srs_utime_t interval, srs_utime_t tick)
 {
     srs_error_t err = srs_success;
 
-    std::map<std::string, SrsSharedPtr<SrsLiveSource> >::iterator it;
+    std::map<std::string, SrsSharedPtr<SrsRtmpSource> >::iterator it;
     for (it = pool_.begin(); it != pool_.end();) {
-        SrsSharedPtr<SrsLiveSource> &source = it->second;
-
-        if ((err = source->cycle()) != srs_success) {
-            SrsContextId cid = source->source_id();
-            if (cid.empty())
-                cid = source->pre_source_id();
-            return srs_error_wrap(err, "source cycle, id=[%s]", cid.c_str());
-        }
+        SrsSharedPtr<SrsRtmpSource> &source = it->second;
 
         // A publisher may yield after fetching the source but before activating it.
         // Keep the source in the pool while its publish token is still acquired.
@@ -1680,20 +1780,165 @@ srs_error_t SrsLiveSourceManager::notify(int event, srs_utime_t interval, srs_ut
     return err;
 }
 
-void SrsLiveSourceManager::destroy()
+void SrsRtmpSourceManager::destroy()
 {
     pool_.clear();
 }
 
-ISrsLiveSource::ISrsLiveSource()
+ISrsOriginHubManager::ISrsOriginHubManager()
 {
 }
 
-ISrsLiveSource::~ISrsLiveSource()
+ISrsOriginHubManager::~ISrsOriginHubManager()
 {
 }
 
-SrsLiveSource::SrsLiveSource()
+SrsOriginHubManager *_srs_origin_hubs = NULL;
+
+SrsOriginHubManager::SrsOriginHubManager()
+{
+    lock_ = srs_mutex_new();
+    timer_ = NULL;
+
+    app_factory_ = _srs_app_factory;
+}
+
+void SrsOriginHubManager::assemble()
+{
+    timer_ = app_factory_->create_hourglass("origin-hubs", this, 1 * SRS_UTIME_SECONDS);
+}
+
+SrsOriginHubManager::~SrsOriginHubManager()
+{
+    srs_mutex_destroy(lock_);
+    srs_freep(timer_);
+
+    app_factory_ = NULL;
+}
+
+srs_error_t SrsOriginHubManager::initialize()
+{
+    return setup_ticks();
+}
+
+srs_error_t SrsOriginHubManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<ISrsOriginHub> &pps)
+{
+    srs_error_t err = srs_success;
+
+    bool created = false;
+    if (true) {
+        // The lock guards against coroutine switches.
+        // @bug https://github.com/ossrs/srs/issues/1230
+        SrsLocker(&lock_);
+
+        string stream_url = r->get_stream_url();
+        std::map<std::string, SrsSharedPtr<ISrsOriginHub> >::iterator it = pool_.find(stream_url);
+        if (it != pool_.end()) {
+            pps = it->second;
+        } else {
+            SrsSharedPtr<ISrsOriginHub> hub(app_factory_->create_origin_hub());
+            srs_trace("new origin hub, stream_url=%s", stream_url.c_str());
+            pps = hub;
+
+            pool_[stream_url] = hub;
+            created = true;
+        }
+    }
+
+    if (created && (err = pps->initialize(r)) != srs_success) {
+        // Drop the half built hub, or the next publisher gets it without initialize.
+        std::map<std::string, SrsSharedPtr<ISrsOriginHub> >::iterator it = pool_.find(r->get_stream_url());
+        if (it != pool_.end() && it->second.get() == pps.get()) {
+            pool_.erase(it);
+        }
+        return srs_error_wrap(err, "init hub %s", r->get_stream_url().c_str());
+    }
+
+    // With origin auth on, the token of the old request may be invalid.
+    if (!created) {
+        pps->update_auth(r);
+    }
+
+    return err;
+}
+
+SrsSharedPtr<ISrsOriginHub> SrsOriginHubManager::fetch(ISrsRequest *r)
+{
+    // The lock guards against coroutine switches.
+    // @bug https://github.com/ossrs/srs/issues/1230
+    SrsLocker(&lock_);
+
+    SrsSharedPtr<ISrsOriginHub> hub;
+
+    std::map<std::string, SrsSharedPtr<ISrsOriginHub> >::iterator it = pool_.find(r->get_stream_url());
+    if (it != pool_.end()) {
+        hub = it->second;
+    }
+
+    return hub;
+}
+
+void SrsOriginHubManager::dispose()
+{
+    std::map<std::string, SrsSharedPtr<ISrsOriginHub> >::iterator it;
+    for (it = pool_.begin(); it != pool_.end(); ++it) {
+        SrsSharedPtr<ISrsOriginHub> &hub = it->second;
+        hub->dispose();
+    }
+}
+
+srs_error_t SrsOriginHubManager::setup_ticks()
+{
+    srs_error_t err = srs_success;
+
+    if ((err = timer_->tick(1, 3 * SRS_UTIME_SECONDS)) != srs_success) {
+        return srs_error_wrap(err, "tick");
+    }
+
+    if ((err = timer_->start()) != srs_success) {
+        return srs_error_wrap(err, "timer");
+    }
+
+    return err;
+}
+
+srs_error_t SrsOriginHubManager::notify(int event, srs_utime_t interval, srs_utime_t tick)
+{
+    srs_error_t err = srs_success;
+
+    std::map<std::string, SrsSharedPtr<ISrsOriginHub> >::iterator it;
+    for (it = pool_.begin(); it != pool_.end();) {
+        SrsSharedPtr<ISrsOriginHub> &hub = it->second;
+
+        if ((err = hub->cycle()) != srs_success) {
+            return srs_error_wrap(err, "hub cycle, url=%s", it->first.c_str());
+        }
+
+        if (hub->stream_is_dead()) {
+            srs_trace("Hub: cleanup die hub, url=%s, total=%d", it->first.c_str(), (int)pool_.size());
+            pool_.erase(it++);
+        } else {
+            ++it;
+        }
+    }
+
+    return err;
+}
+
+void SrsOriginHubManager::destroy()
+{
+    pool_.clear();
+}
+
+ISrsRtmpSource::ISrsRtmpSource()
+{
+}
+
+ISrsRtmpSource::~ISrsRtmpSource()
+{
+}
+
+SrsRtmpSource::SrsRtmpSource()
 {
     req_ = NULL;
     jitter_algorithm_ = SrsRtmpJitterAlgorithmOFF;
@@ -1701,15 +1946,14 @@ SrsLiveSource::SrsLiveSource()
     mix_queue_ = new SrsMixQueue();
 
     can_publish_ = true;
+    published_by_pull_ = false;
     stream_die_at_ = 0;
     publisher_idle_at_ = 0;
 
     rtmp_bridge_ = NULL;
+    viewer_handler_ = NULL;
 
-    play_edge_ = new SrsPlayEdge();
-    publish_edge_ = new SrsPublishEdge();
     gop_cache_ = new SrsGopCache();
-    hub_ = NULL;
     meta_ = new SrsMetaCache();
     format_ = new SrsRtmpFormat();
 
@@ -1723,9 +1967,15 @@ SrsLiveSource::SrsLiveSource()
     handler_ = _srs_server;
     app_factory_ = _srs_app_factory;
     clk_ = _srs_clock;
+    rtc_sources_ = _srs_rtc_sources;
+#ifdef SRS_RTSP
+    rtsp_sources_ = _srs_rtsp_sources;
+#endif
+    http_sources_ = _srs_http_sources;
+    origin_hubs_ = _srs_origin_hubs;
 }
 
-void SrsLiveSource::assemble()
+void SrsRtmpSource::assemble()
 {
     config_->subscribe(this);
 
@@ -1734,7 +1984,7 @@ void SrsLiveSource::assemble()
     stream_die_at_ = clk_->now();
 }
 
-SrsLiveSource::~SrsLiveSource()
+SrsRtmpSource::~SrsRtmpSource()
 {
     config_->unsubscribe(this);
 
@@ -1742,12 +1992,9 @@ SrsLiveSource::~SrsLiveSource()
     consumers_.clear();
 
     srs_freep(format_);
-    srs_freep(hub_);
     srs_freep(meta_);
     srs_freep(mix_queue_);
 
-    srs_freep(play_edge_);
-    srs_freep(publish_edge_);
     srs_freep(gop_cache_);
 
     srs_freep(req_);
@@ -1756,42 +2003,35 @@ SrsLiveSource::~SrsLiveSource()
     SrsContextId cid = source_id_;
     if (cid.empty())
         cid = pre_source_id_;
-    srs_trace("free live source id=[%s]", cid.c_str());
+    srs_trace("free rtmp source id=[%s]", cid.c_str());
 
     config_ = NULL;
     stat_ = NULL;
     handler_ = NULL;
     app_factory_ = NULL;
     clk_ = NULL;
+    rtc_sources_ = NULL;
+#ifdef SRS_RTSP
+    rtsp_sources_ = NULL;
+#endif
+    http_sources_ = NULL;
+    origin_hubs_ = NULL;
+    viewer_handler_ = NULL;
 }
 
-void SrsLiveSource::dispose()
+void SrsRtmpSource::dispose()
 {
-    if (hub_) {
-        hub_->dispose();
-    }
     meta_->dispose();
     gop_cache_->dispose();
 }
 
-srs_error_t SrsLiveSource::cycle()
+bool SrsRtmpSource::stream_is_dead()
 {
-    srs_error_t err = srs_success;
-
-    if (hub_ && (err = hub_->cycle()) != srs_success) {
-        return srs_error_wrap(err, "hub cycle");
-    }
-
-    return srs_success;
-}
-
-bool SrsLiveSource::stream_is_dead()
-{
-    if (!can_publish_ || !publish_edge_->can_publish()) {
+    if (!can_publish_) {
         return false;
     }
 
-    if (!consumers_.empty()) {
+    if (has_players()) {
         return false;
     }
 
@@ -1800,32 +2040,38 @@ bool SrsLiveSource::stream_is_dead()
         return false;
     }
 
-    if (hub_ && now < stream_die_at_ + hub_->cleanup_delay()) {
-        return false;
-    }
-
     return true;
 }
 
-bool SrsLiveSource::publisher_is_idle_for(srs_utime_t timeout)
+bool SrsRtmpSource::publisher_is_idle_for(srs_utime_t timeout)
 {
-    if (!publisher_idle_at_ || !timeout) {
+    if (!timeout) {
+        return false;
+    }
+
+    // The sources the bridge feeds do not tell this source when their players come and go, so it asks.
+    if (has_players()) {
+        publisher_idle_at_ = 0;
         return false;
     }
 
     srs_utime_t now = clk_->now();
+    if (!publisher_idle_at_) {
+        publisher_idle_at_ = now;
+    }
+
     if (now > publisher_idle_at_ + timeout) {
         return true;
     }
     return false;
 }
 
-SrsMetaCache *SrsLiveSource::meta()
+SrsMetaCache *SrsRtmpSource::meta()
 {
     return meta_;
 }
 
-SrsRtmpFormat *SrsLiveSource::format()
+SrsRtmpFormat *SrsRtmpSource::format()
 {
     return format_;
 }
@@ -1833,7 +2079,7 @@ SrsRtmpFormat *SrsLiveSource::format()
 // Called after fetch_or_create puts the source in the pool (see PR 4449), so it must not switch
 // coroutines before the fields are set: other coroutines may use the source from the pool, or
 // create a duplicate source for the stream.
-srs_error_t SrsLiveSource::initialize(SrsSharedPtr<SrsLiveSource> wrapper, ISrsRequest *r)
+srs_error_t SrsRtmpSource::initialize(SrsSharedPtr<SrsRtmpSource> wrapper, ISrsRequest *r)
 {
     srs_error_t err = srs_success;
 
@@ -1851,38 +2097,95 @@ srs_error_t SrsLiveSource::initialize(SrsSharedPtr<SrsLiveSource> wrapper, ISrsR
 
     format_->try_annexb_first_ = config_->try_annexb_first(r->vhost_);
 
-    if ((err = play_edge_->initialize(wrapper, req_)) != srs_success) {
-        return srs_error_wrap(err, "edge(play)");
-    }
-    if ((err = publish_edge_->initialize(wrapper, req_)) != srs_success) {
-        return srs_error_wrap(err, "edge(publish)");
-    }
-
-    srs_utime_t queue_size = config_->get_queue_length(req_->vhost_);
-    publish_edge_->set_queue_size(queue_size);
-
-    bool edge = config_->get_vhost_is_edge(req_->vhost_);
-    if (!edge) {
-        srs_freep(hub_);
-        hub_ = app_factory_->create_origin_hub();
-    } else {
-        srs_warn("disable OriginHub creation for edge vhost=%s", req_->vhost_.c_str());
-    }
-
-    if (hub_ && (err = hub_->initialize(wrapper, req_)) != srs_success) {
-        return srs_error_wrap(err, "hub");
-    }
-
     return err;
 }
 
-void SrsLiveSource::set_bridge(ISrsRtmpBridge *v)
+void SrsRtmpSource::set_bridge(ISrsRtmpBridge *v)
 {
     srs_freep(rtmp_bridge_);
     rtmp_bridge_ = v;
 }
 
-srs_error_t SrsLiveSource::on_source_id_changed(SrsContextId id)
+void SrsRtmpSource::set_viewer_handler(ISrsStreamViewerHandler *v)
+{
+    viewer_handler_ = v;
+}
+
+srs_error_t SrsRtmpSource::create_bridge(SrsStreamProtocol publisher)
+{
+    srs_error_t err = srs_success;
+
+    SrsBridgeSwitches switches;
+    switches.initialize(config_, publisher, req_->vhost_);
+
+    // TODO: FIXME: Need to convert RTMP to SRT.
+    SrsRtmpBridge *bridge = new SrsRtmpBridge(app_factory_);
+
+#ifdef SRS_FFMPEG_FIT
+    if (switches.rtmp_to_rtc_) {
+        SrsSharedPtr<SrsRtcSource> rtc;
+        if ((err = rtc_sources_->fetch_or_create(req_, rtc)) != srs_success) {
+            srs_freep(bridge);
+            return srs_error_wrap(err, "create rtc source");
+        }
+        bridge->enable_rtmp2rtc(rtc);
+    }
+#endif
+
+#ifdef SRS_RTSP
+    if (switches.rtmp_to_rtsp_) {
+        SrsSharedPtr<SrsRtspSource> rtsp;
+        if ((err = rtsp_sources_->fetch_or_create(req_, rtsp)) != srs_success) {
+            srs_freep(bridge);
+            return srs_error_wrap(err, "create rtsp source");
+        }
+        bridge->enable_rtmp2rtsp(rtsp);
+    }
+#endif
+
+    if (switches.rtmp_to_http_) {
+        SrsSharedPtr<SrsHttpSource> http;
+        if ((err = http_sources_->fetch_or_create(req_, http)) != srs_success) {
+            srs_freep(bridge);
+            return srs_error_wrap(err, "create http source");
+        }
+        bridge->enable_rtmp2http(http);
+    }
+
+    if (switches.rtmp_to_origin_) {
+        ISrsPublishEdge *origin = app_factory_->create_publish_edge();
+        origin->set_queue_size(config_->get_queue_length(req_->vhost_));
+        bridge->enable_rtmp2origin(origin);
+    }
+
+    if (switches.rtmp_to_hub_) {
+        SrsSharedPtr<ISrsOriginHub> hub;
+        if ((err = origin_hubs_->fetch_or_create(req_, hub)) != srs_success) {
+            srs_freep(bridge);
+            return srs_error_wrap(err, "create origin hub");
+        }
+        bridge->enable_rtmp2hub(hub);
+    }
+
+    if (bridge->empty()) {
+        srs_freep(bridge);
+        set_bridge(NULL);
+        return err;
+    }
+
+    if ((err = bridge->initialize(req_)) != srs_success) {
+        srs_freep(bridge);
+        return srs_error_wrap(err, "bridge init");
+    }
+
+    bridge->set_cache(gop_cache_->enabled());
+    bridge->set_gop_cache_max_frames(gop_cache_->gop_cache_max_frames());
+    set_bridge(bridge);
+
+    return err;
+}
+
+srs_error_t SrsRtmpSource::on_source_id_changed(SrsContextId id)
 {
     srs_error_t err = srs_success;
 
@@ -1895,47 +2198,41 @@ srs_error_t SrsLiveSource::on_source_id_changed(SrsContextId id)
     }
     source_id_ = id;
 
-    std::vector<SrsLiveConsumer *>::iterator it;
+    std::vector<SrsRtmpConsumer *>::iterator it;
     for (it = consumers_.begin(); it != consumers_.end(); ++it) {
-        SrsLiveConsumer *consumer = *it;
+        SrsRtmpConsumer *consumer = *it;
         consumer->update_source_id();
     }
 
     return err;
 }
 
-SrsContextId SrsLiveSource::source_id()
+SrsContextId SrsRtmpSource::source_id()
 {
     return source_id_;
 }
 
-SrsContextId SrsLiveSource::pre_source_id()
+SrsContextId SrsRtmpSource::pre_source_id()
 {
     return pre_source_id_;
 }
 
-bool SrsLiveSource::inactive()
+bool SrsRtmpSource::inactive()
 {
     return can_publish_;
 }
 
-void SrsLiveSource::update_auth(ISrsRequest *r)
+void SrsRtmpSource::update_auth(ISrsRequest *r)
 {
     req_->update_auth(r);
 }
 
-bool SrsLiveSource::can_publish(bool is_edge)
+bool SrsRtmpSource::can_publish()
 {
-    // TODO: FIXME: Should check the status of bridge.
-
-    if (is_edge) {
-        return publish_edge_->can_publish();
-    }
-
-    return can_publish_;
+    return can_publish_ || published_by_pull_;
 }
 
-srs_error_t SrsLiveSource::on_meta_data(SrsRtmpCommonMessage *msg, SrsOnMetaDataPacket *metadata)
+srs_error_t SrsRtmpSource::on_meta_data(SrsRtmpCommonMessage *msg, SrsOnMetaDataPacket *metadata)
 {
     srs_error_t err = srs_success;
 
@@ -1967,23 +2264,23 @@ srs_error_t SrsLiveSource::on_meta_data(SrsRtmpCommonMessage *msg, SrsOnMetaData
     meta_->update_previous_data();
 
     if (!drop_for_reduce) {
-        std::vector<SrsLiveConsumer *>::iterator it;
+        std::vector<SrsRtmpConsumer *>::iterator it;
         for (it = consumers_.begin(); it != consumers_.end(); ++it) {
-            SrsLiveConsumer *consumer = *it;
+            SrsRtmpConsumer *consumer = *it;
             if ((err = consumer->enqueue(meta_->data(), atc_, jitter_algorithm_)) != srs_success) {
                 return srs_error_wrap(err, "consume metadata");
             }
         }
     }
 
-    if (hub_ && (err = hub_->on_meta_data(meta_->data(), metadata)) != srs_success) {
-        return srs_error_wrap(err, "hub consume metadata");
+    if (rtmp_bridge_ && (err = rtmp_bridge_->on_meta_data(meta_->data(), drop_for_reduce)) != srs_success) {
+        return srs_error_wrap(err, "bridge consume metadata");
     }
 
     return err;
 }
 
-srs_error_t SrsLiveSource::on_audio(SrsRtmpCommonMessage *shared_audio)
+srs_error_t SrsRtmpSource::on_audio(SrsRtmpCommonMessage *shared_audio)
 {
     if (!mix_correct_ && is_monotonically_increase_) {
         if (last_packet_time_ > 0 && shared_audio->header_.timestamp_ < last_packet_time_) {
@@ -2006,7 +2303,7 @@ srs_error_t SrsLiveSource::on_audio(SrsRtmpCommonMessage *shared_audio)
     return on_frame(&msg);
 }
 
-srs_error_t SrsLiveSource::on_frame(SrsMediaPacket *msg)
+srs_error_t SrsRtmpSource::on_frame(SrsMediaPacket *msg)
 {
     srs_error_t err = srs_success;
 
@@ -2035,7 +2332,7 @@ srs_error_t SrsLiveSource::on_frame(SrsMediaPacket *msg)
     return err;
 }
 
-srs_error_t SrsLiveSource::on_audio_imp(SrsMediaPacket *msg)
+srs_error_t SrsRtmpSource::on_audio_imp(SrsMediaPacket *msg)
 {
     srs_error_t err = srs_success;
 
@@ -2060,17 +2357,13 @@ srs_error_t SrsLiveSource::on_audio_imp(SrsMediaPacket *msg)
         }
     }
 
-    if (hub_ && (err = hub_->on_audio(msg)) != srs_success) {
-        return srs_error_wrap(err, "consume audio");
-    }
-
-    if (rtmp_bridge_ && (err = rtmp_bridge_->on_frame(msg)) != srs_success) {
+    if (rtmp_bridge_ && (err = rtmp_bridge_->on_audio(msg, format_, is_sequence_header, drop_for_reduce)) != srs_success) {
         return srs_error_wrap(err, "bridge consume audio");
     }
 
     if (!drop_for_reduce) {
         for (int i = 0; i < (int)consumers_.size(); i++) {
-            SrsLiveConsumer *consumer = consumers_.at(i);
+            SrsRtmpConsumer *consumer = consumers_.at(i);
             if ((err = consumer->enqueue(msg, atc_, jitter_algorithm_)) != srs_success) {
                 return srs_error_wrap(err, "consume message");
             }
@@ -2103,7 +2396,7 @@ srs_error_t SrsLiveSource::on_audio_imp(SrsMediaPacket *msg)
     return err;
 }
 
-srs_error_t SrsLiveSource::on_video(SrsRtmpCommonMessage *shared_video)
+srs_error_t SrsRtmpSource::on_video(SrsRtmpCommonMessage *shared_video)
 {
     srs_error_t err = srs_success;
 
@@ -2133,7 +2426,7 @@ srs_error_t SrsLiveSource::on_video(SrsRtmpCommonMessage *shared_video)
     return on_frame(&msg);
 }
 
-srs_error_t SrsLiveSource::on_video_imp(SrsMediaPacket *msg)
+srs_error_t SrsRtmpSource::on_video_imp(SrsMediaPacket *msg)
 {
     srs_error_t err = srs_success;
 
@@ -2167,17 +2460,13 @@ srs_error_t SrsLiveSource::on_video_imp(SrsMediaPacket *msg)
         return srs_error_wrap(err, "meta update video");
     }
 
-    if (hub_ && (err = hub_->on_video(msg, is_sequence_header)) != srs_success) {
-        return srs_error_wrap(err, "hub consume video");
-    }
-
-    if (rtmp_bridge_ && (err = rtmp_bridge_->on_frame(msg)) != srs_success) {
+    if (rtmp_bridge_ && (err = rtmp_bridge_->on_video(msg, format_, is_sequence_header, drop_for_reduce)) != srs_success) {
         return srs_error_wrap(err, "bridge consume video");
     }
 
     if (!drop_for_reduce) {
         for (int i = 0; i < (int)consumers_.size(); i++) {
-            SrsLiveConsumer *consumer = consumers_.at(i);
+            SrsRtmpConsumer *consumer = consumers_.at(i);
             if ((err = consumer->enqueue(msg, atc_, jitter_algorithm_)) != srs_success) {
                 return srs_error_wrap(err, "consume video");
             }
@@ -2204,7 +2493,7 @@ srs_error_t SrsLiveSource::on_video_imp(SrsMediaPacket *msg)
     return err;
 }
 
-srs_error_t SrsLiveSource::on_aggregate(SrsRtmpCommonMessage *msg)
+srs_error_t SrsRtmpSource::on_aggregate(SrsRtmpCommonMessage *msg)
 {
     srs_error_t err = srs_success;
 
@@ -2292,13 +2581,36 @@ srs_error_t SrsLiveSource::on_aggregate(SrsRtmpCommonMessage *msg)
     return err;
 }
 
-srs_error_t SrsLiveSource::on_publish()
+srs_error_t SrsRtmpSource::on_publish()
+{
+    return do_publish(SrsStreamProtocolRtmp);
+}
+
+srs_error_t SrsRtmpSource::on_publish_by(SrsStreamProtocol publisher)
+{
+    return do_publish(publisher);
+}
+
+srs_error_t SrsRtmpSource::do_publish(SrsStreamProtocol publisher)
 {
     srs_error_t err = srs_success;
 
     srs_assert(req_);
 
+    bool pull = publisher == SrsStreamProtocolEdgePull;
+    if (!pull && viewer_handler_ && (err = viewer_handler_->on_local_publish(req_)) != srs_success) {
+        return srs_error_wrap(err, "local publish");
+    }
+    if (published_by_pull_) {
+        return srs_error_new(ERROR_SYSTEM_STREAM_BUSY, "rtmp stream %s busy", req_->get_stream_url().c_str());
+    }
+
+    if ((err = create_bridge(publisher)) != srs_success) {
+        return srs_error_wrap(err, "create bridge");
+    }
+
     can_publish_ = false;
+    published_by_pull_ = pull;
 
     if ((err = on_source_id_changed(_srs_context->get_id())) != srs_success) {
         return srs_error_wrap(err, "source id change");
@@ -2313,8 +2625,8 @@ srs_error_t SrsLiveSource::on_publish()
     is_monotonically_increase_ = true;
     last_packet_time_ = 0;
 
-    if (hub_ && (err = hub_->on_publish()) != srs_success) {
-        return srs_error_wrap(err, "hub publish");
+    if (rtmp_bridge_ && (err = rtmp_bridge_->on_publish()) != srs_success) {
+        return srs_error_wrap(err, "bridge publish");
     }
 
     srs_assert(handler_);
@@ -2322,27 +2634,19 @@ srs_error_t SrsLiveSource::on_publish()
         return srs_error_wrap(err, "handle publish");
     }
 
-    if (rtmp_bridge_ && (err = rtmp_bridge_->on_publish()) != srs_success) {
-        return srs_error_wrap(err, "bridge publish");
-    }
-
     stat_->on_stream_publish(req_, source_id_.c_str());
 
-    if (consumers_.empty()) {
+    if (!has_players()) {
         publisher_idle_at_ = clk_->now();
     }
 
     return err;
 }
 
-void SrsLiveSource::on_unpublish()
+void SrsRtmpSource::on_unpublish()
 {
     if (can_publish_) {
         return;
-    }
-
-    if (hub_) {
-        hub_->on_unpublish();
     }
 
     // Only the GOP cache is cleared: the sequence headers may not change, and when a duplicate
@@ -2363,43 +2667,44 @@ void SrsLiveSource::on_unpublish()
 
     stat_->on_stream_close(req_);
 
-    srs_assert(handler_);
-    handler_->on_unpublish(req_);
-
     if (rtmp_bridge_) {
         rtmp_bridge_->on_unpublish();
         srs_freep(rtmp_bridge_);
     }
 
-    if (consumers_.empty()) {
+    srs_assert(handler_);
+    handler_->on_unpublish(req_);
+
+    if (!has_players()) {
         stream_die_at_ = clk_->now();
     }
 
     // Set it only after every handler is done, especially the HTTP stream that unmounts its path,
     // since the handlers may switch coroutines.
     can_publish_ = true;
+
+    bool local = !published_by_pull_;
+    published_by_pull_ = false;
+    if (local && viewer_handler_) {
+        viewer_handler_->on_local_unpublish(req_);
+    }
 }
 
-srs_error_t SrsLiveSource::create_consumer(SrsLiveConsumer *&consumer)
+srs_error_t SrsRtmpSource::create_consumer(SrsRtmpConsumer *&consumer)
 {
     srs_error_t err = srs_success;
 
-    if (config_->get_vhost_is_edge(req_->vhost_)) {
-        if ((err = play_edge_->on_client_play()) != srs_success) {
-            return srs_error_wrap(err, "play edge");
-        }
+    if ((err = on_player_start()) != srs_success) {
+        return err;
     }
 
-    consumer = new SrsLiveConsumer(this);
+    consumer = new SrsRtmpConsumer(this);
     consumers_.push_back(consumer);
-
-    stream_die_at_ = 0;
-    publisher_idle_at_ = 0;
 
     return err;
 }
 
-srs_error_t SrsLiveSource::consumer_dumps(ISrsLiveConsumer *consumer, bool ds, bool dm, bool dg)
+srs_error_t SrsRtmpSource::consumer_dumps(ISrsMediaConsumer *consumer, bool ds, bool dm, bool dg)
 {
     srs_error_t err = srs_success;
 
@@ -2418,10 +2723,9 @@ srs_error_t SrsLiveSource::consumer_dumps(ISrsLiveConsumer *consumer, bool ds, b
         }
     }
 
-    // An edge has no hub; its source is publishing once the edge pull fills the meta cache, and
-    // late players still need the metadata, sequence headers and GOP.
-    bool hub_active = hub_ ? hub_->active() : (meta_->data() || meta_->vsh() || meta_->ash());
-    if (hub_active) {
+    // The meta cache outlives a publish, so a player between two publishes gets no stale sequence headers.
+    bool active = !can_publish_;
+    if (active) {
         if ((err = meta_->dumps(consumer, atc_, jitter_algorithm_, dm, ds)) != srs_success) {
             return srs_error_wrap(err, "meta dumps");
         }
@@ -2432,65 +2736,84 @@ srs_error_t SrsLiveSource::consumer_dumps(ISrsLiveConsumer *consumer, bool ds, b
     }
 
     if (dg) {
-        srs_trace("create consumer, active=%d, queue_size=%dms, jitter=%d", hub_active, srsu2msi(queue_size), jitter_algorithm_);
+        srs_trace("create consumer, active=%d, queue_size=%dms, jitter=%d", active, srsu2msi(queue_size), jitter_algorithm_);
     } else {
-        srs_trace("create consumer, active=%d, ignore gop cache, jitter=%d", hub_active, jitter_algorithm_);
+        srs_trace("create consumer, active=%d, ignore gop cache, jitter=%d", active, jitter_algorithm_);
     }
 
     return err;
 }
 
-void SrsLiveSource::on_consumer_destroy(SrsLiveConsumer *consumer)
+void SrsRtmpSource::on_consumer_destroy(SrsRtmpConsumer *consumer)
 {
-    std::vector<SrsLiveConsumer *>::iterator it;
+    std::vector<SrsRtmpConsumer *>::iterator it;
     it = std::find(consumers_.begin(), consumers_.end(), consumer);
     if (it != consumers_.end()) {
         it = consumers_.erase(it);
     }
 
-    if (consumers_.empty()) {
-        play_edge_->on_all_client_stop();
+    on_player_stop();
+}
 
-        if (can_publish_) {
-            stream_die_at_ = clk_->now();
-        }
+void SrsRtmpSource::set_cache(bool enabled)
+{
+    gop_cache_->set(enabled);
 
-        // Players create an edge stream, so it dies when the last player quits.
-        if (config_->get_vhost_is_edge(req_->vhost_)) {
-            stream_die_at_ = clk_->now();
-        }
-
-        publisher_idle_at_ = clk_->now();
+    if (rtmp_bridge_) {
+        rtmp_bridge_->set_cache(enabled);
     }
 }
 
-void SrsLiveSource::set_cache(bool enabled)
-{
-    gop_cache_->set(enabled);
-}
-
-void SrsLiveSource::set_gop_cache_max_frames(int v)
+void SrsRtmpSource::set_gop_cache_max_frames(int v)
 {
     gop_cache_->set_gop_cache_max_frames(v);
+
+    if (rtmp_bridge_) {
+        rtmp_bridge_->set_gop_cache_max_frames(v);
+    }
 }
 
-SrsRtmpJitterAlgorithm SrsLiveSource::jitter()
+SrsRtmpJitterAlgorithm SrsRtmpSource::jitter()
 {
     return jitter_algorithm_;
 }
 
-srs_error_t SrsLiveSource::on_edge_start_publish()
+srs_error_t SrsRtmpSource::on_player_start()
 {
-    return publish_edge_->on_client_publish();
+    srs_error_t err = srs_success;
+
+    if (viewer_handler_ && (err = viewer_handler_->on_viewer_start(req_)) != srs_success) {
+        return srs_error_wrap(err, "viewer start");
+    }
+
+    stream_die_at_ = 0;
+    publisher_idle_at_ = 0;
+
+    return err;
 }
 
-// TODO: FIXME: Use edge strategy pattern.
-srs_error_t SrsLiveSource::on_edge_proxy_publish(SrsRtmpCommonMessage *msg)
+void SrsRtmpSource::on_player_stop()
 {
-    return publish_edge_->on_proxy_publish(msg);
+    if (viewer_handler_) {
+        viewer_handler_->on_viewer_stop(req_);
+    }
+
+    if (has_players()) {
+        return;
+    }
+
+    if (can_publish_) {
+        stream_die_at_ = clk_->now();
+    }
+
+    publisher_idle_at_ = clk_->now();
 }
 
-void SrsLiveSource::on_edge_proxy_unpublish()
+bool SrsRtmpSource::has_players()
 {
-    publish_edge_->on_proxy_unpublish();
+    if (!consumers_.empty()) {
+        return true;
+    }
+
+    return rtmp_bridge_ && rtmp_bridge_->has_players();
 }

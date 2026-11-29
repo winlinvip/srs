@@ -80,9 +80,9 @@ SrsPath *SrsAppFactory::create_path()
     return new SrsPath();
 }
 
-SrsLiveSource *SrsAppFactory::create_live_source()
+SrsRtmpSource *SrsAppFactory::create_rtmp_source()
 {
-    SrsLiveSource *source = new SrsLiveSource();
+    SrsRtmpSource *source = new SrsRtmpSource();
     source->assemble();
     return source;
 }
@@ -129,6 +129,16 @@ ISrsEdgeUpstream *SrsAppFactory::create_edge_flv_upstream(std::string schema)
 ISrsEdgeUpstream *SrsAppFactory::create_edge_rtmp_upstream(std::string redirect)
 {
     return new SrsEdgeRtmpUpstream(redirect);
+}
+
+SrsPlayEdge *SrsAppFactory::create_play_edge()
+{
+    return new SrsPlayEdge();
+}
+
+ISrsPublishEdge *SrsAppFactory::create_publish_edge()
+{
+    return new SrsPublishEdge();
 }
 
 #ifdef SRS_RTSP

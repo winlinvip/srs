@@ -225,8 +225,8 @@ public:
     virtual ISrsFFMPEG *create_ffmpeg(std::string ffmpeg_bin);
 };
 
-// Mock ISrsEdgeForwarder for the publish edge of SrsLiveSource.
-class MockEdgeForwarderForLiveSource : public ISrsEdgeForwarder
+// Mock ISrsEdgeForwarder for the publish edge of an RTMP publisher on an edge.
+class MockEdgeForwarderForPublishEdge : public ISrsEdgeForwarder
 {
 public:
     int start_count_;
@@ -235,25 +235,28 @@ public:
     srs_error_t start_error_;
 
 public:
-    MockEdgeForwarderForLiveSource();
-    virtual ~MockEdgeForwarderForLiveSource();
+    MockEdgeForwarderForPublishEdge();
+    virtual ~MockEdgeForwarderForPublishEdge();
 
 public:
     virtual void set_queue_size(srs_utime_t queue_size);
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r);
+    virtual srs_error_t initialize(ISrsPublishEdge *e, ISrsRequest *r);
     virtual srs_error_t start();
     virtual void stop();
-    virtual srs_error_t proxy(SrsRtmpCommonMessage *msg);
+    virtual srs_error_t proxy(SrsMediaPacket *msg);
 };
 
 // A message of the type, with a payload of size bytes of the value.
 extern SrsRtmpCommonMessage *mock_edge_message(int type, int size, char value);
 
+// The media packet of the type, as the RTMP source gets it, with a payload of size bytes of the value.
+extern SrsMediaPacket *mock_edge_packet(int type, int size, char value);
+
 // The ingester, wired to the mocks of a test.
 class MockEdgeIngesterFixture
 {
 public:
-    MockLiveSourceForOriginHub source_;
+    MockRtmpSourceForOriginHub source_;
     MockPlayEdgeForIngesterCycle edge_;
     MockAppConfigForEdgeIngester config_;
     MockAppFactoryForEdgeIngester factory_;

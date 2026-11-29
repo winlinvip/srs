@@ -561,6 +561,29 @@ MockPublishEdge::~MockPublishEdge()
 {
 }
 
+void MockPublishEdge::set_queue_size(srs_utime_t queue_size)
+{
+}
+
+srs_error_t MockPublishEdge::initialize(ISrsRequest *req)
+{
+    return srs_success;
+}
+
+srs_error_t MockPublishEdge::on_client_publish()
+{
+    return srs_success;
+}
+
+srs_error_t MockPublishEdge::on_proxy_publish(SrsMediaPacket *msg)
+{
+    return srs_success;
+}
+
+void MockPublishEdge::on_proxy_unpublish()
+{
+}
+
 // MockEdgeFlvDecoder implementation
 MockEdgeFlvDecoder::MockEdgeFlvDecoder()
 {
@@ -981,8 +1004,8 @@ VOID TEST(EdgeIngesterTest, Initialize)
     SrsUniquePtr<MockPlayEdge> mock_edge(new MockPlayEdge());
 
     // Create mock source - use raw pointer for shared_ptr
-    MockLiveSource *raw_source = new MockLiveSource();
-    SrsSharedPtr<SrsLiveSource> source_ptr(raw_source);
+    MockRtmpSource *raw_source = new MockRtmpSource();
+    SrsSharedPtr<SrsRtmpSource> source_ptr(raw_source);
 
     // Create SrsEdgeIngester instance
     SrsUniquePtr<SrsEdgeIngester> ingester(new SrsEdgeIngester());
@@ -1066,9 +1089,9 @@ VOID TEST(EdgeIngesterTest, ProcessPublishMessageAudioVideo)
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
     SrsUniquePtr<MockPlayEdge> mock_edge(new MockPlayEdge());
 
-    // Create mock source using existing MockLiveSource
-    MockLiveSource *raw_source = new MockLiveSource();
-    SrsSharedPtr<SrsLiveSource> source_ptr(raw_source);
+    // Create mock source using existing MockRtmpSource
+    MockRtmpSource *raw_source = new MockRtmpSource();
+    SrsSharedPtr<SrsRtmpSource> source_ptr(raw_source);
 
     // Create mock upstream (use raw pointer since ingester will manage it)
     MockEdgeUpstreamForIngester *mock_upstream = new MockEdgeUpstreamForIngester();
@@ -1144,7 +1167,6 @@ VOID TEST(EdgeForwarderTest, InitializeAndSetQueueSize)
     srs_error_t err;
 
     // Create mock objects
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
     MockPublishEdge mock_edge;
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
@@ -1152,10 +1174,9 @@ VOID TEST(EdgeForwarderTest, InitializeAndSetQueueSize)
     SrsUniquePtr<SrsEdgeForwarder> forwarder(new SrsEdgeForwarder());
 
     // Test initialize method
-    HELPER_EXPECT_SUCCESS(forwarder->initialize(source_ptr, &mock_edge, mock_req.get()));
+    HELPER_EXPECT_SUCCESS(forwarder->initialize(&mock_edge, mock_req.get()));
 
     // Verify that fields are set correctly
-    EXPECT_EQ(forwarder->source_, source_ptr.get());
     EXPECT_EQ(forwarder->edge_, &mock_edge);
     EXPECT_EQ(forwarder->req_, mock_req.get());
 
@@ -1167,7 +1188,6 @@ VOID TEST(EdgeForwarderTest, InitializeAndSetQueueSize)
     // The actual verification would be done by checking if the queue behaves correctly with the new size
 
     // Clean up: Set fields to NULL to avoid double-free
-    forwarder->source_ = NULL;
     forwarder->edge_ = NULL;
     forwarder->req_ = NULL;
 }
@@ -1177,7 +1197,6 @@ VOID TEST(EdgeForwarderTest, ProxyVideoMessage)
     srs_error_t err;
 
     // Create mock objects
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
     MockPublishEdge mock_edge;
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
@@ -1185,7 +1204,7 @@ VOID TEST(EdgeForwarderTest, ProxyVideoMessage)
     SrsUniquePtr<SrsEdgeForwarder> forwarder(new SrsEdgeForwarder());
 
     // Initialize the forwarder
-    HELPER_EXPECT_SUCCESS(forwarder->initialize(source_ptr, &mock_edge, mock_req.get()));
+    HELPER_EXPECT_SUCCESS(forwarder->initialize(&mock_edge, mock_req.get()));
 
     // Create a simple RTMP client for testing (won't actually connect)
     // We need this because proxy() calls sdk_->sid()
@@ -1206,13 +1225,14 @@ VOID TEST(EdgeForwarderTest, ProxyVideoMessage)
     HELPER_EXPECT_SUCCESS(video_msg->create(&video_msg->header_, payload, 100));
 
     // Test proxy method - should successfully enqueue the message
-    HELPER_EXPECT_SUCCESS(forwarder->proxy(video_msg.get()));
+    SrsMediaPacket video;
+    video_msg->to_msg(&video);
+    HELPER_EXPECT_SUCCESS(forwarder->proxy(&video));
 
     // Verify the message was enqueued (queue size should be 1)
     EXPECT_EQ(1, forwarder->queue_->size());
 
     // Clean up: Set fields to NULL to avoid double-free
-    forwarder->source_ = NULL;
     forwarder->edge_ = NULL;
     forwarder->req_ = NULL;
 }
@@ -1232,7 +1252,7 @@ MockEdgeIngester::~MockEdgeIngester()
     srs_freep(start_error_);
 }
 
-srs_error_t MockEdgeIngester::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayEdge *e, ISrsRequest *r)
+srs_error_t MockEdgeIngester::initialize(SrsSharedPtr<SrsRtmpSource> s, ISrsPlayEdge *e, ISrsRequest *r)
 {
     initialize_called_ = true;
     return srs_error_copy(initialize_error_);
@@ -1284,7 +1304,7 @@ void MockEdgeForwarder::set_queue_size(srs_utime_t queue_size)
     queue_size_ = queue_size;
 }
 
-srs_error_t MockEdgeForwarder::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r)
+srs_error_t MockEdgeForwarder::initialize(ISrsPublishEdge *e, ISrsRequest *r)
 {
     initialize_called_ = true;
     return srs_error_copy(initialize_error_);
@@ -1301,7 +1321,7 @@ void MockEdgeForwarder::stop()
     stop_called_ = true;
 }
 
-srs_error_t MockEdgeForwarder::proxy(SrsRtmpCommonMessage *msg)
+srs_error_t MockEdgeForwarder::proxy(SrsMediaPacket *msg)
 {
     proxy_called_ = true;
     return srs_error_copy(proxy_error_);
@@ -1432,7 +1452,7 @@ VOID TEST(PlayEdgeTest, ClientPlayLifecycle)
     srs_error_t err;
 
     // Create mock dependencies
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
+    SrsSharedPtr<SrsRtmpSource> source_ptr(new MockRtmpSource());
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
     // Create SrsPlayEdge
@@ -1452,8 +1472,8 @@ VOID TEST(PlayEdgeTest, ClientPlayLifecycle)
     EXPECT_TRUE(mock_ingester->start_called_);
     EXPECT_EQ(SrsEdgeStatePlay, play_edge->state_);
 
-    // Test on_all_client_stop method - should stop ingester and reset state
-    play_edge->on_all_client_stop();
+    // Test on_client_stop method - the last client stops the ingester and resets the state
+    play_edge->on_client_stop();
     EXPECT_TRUE(mock_ingester->stop_called_);
     EXPECT_EQ(SrsEdgeStateInit, play_edge->state_);
 
@@ -1465,7 +1485,7 @@ VOID TEST(PlayEdgeTest, IngestPlayStateTransition)
     srs_error_t err;
 
     // Create mock dependencies
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
+    SrsSharedPtr<SrsRtmpSource> source_ptr(new MockRtmpSource());
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
     // Create SrsPlayEdge
@@ -1492,7 +1512,7 @@ VOID TEST(PlayEdgeTest, IngestPlayStateTransition)
     EXPECT_EQ(SrsEdgeStateIngestConnected, play_edge->state_);
 
     // All clients stop - state should transition back to SrsEdgeStateInit
-    play_edge->on_all_client_stop();
+    play_edge->on_client_stop();
     EXPECT_EQ(SrsEdgeStateInit, play_edge->state_);
 
     // Clean up: ingester_ will be freed by play_edge destructor
@@ -1503,7 +1523,6 @@ VOID TEST(PublishEdgeTest, InitializeSetQueueSizeAndCanPublish)
     srs_error_t err;
 
     // Create mock dependencies
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
     // Create SrsPublishEdge
@@ -1514,8 +1533,7 @@ VOID TEST(PublishEdgeTest, InitializeSetQueueSizeAndCanPublish)
     srs_freep(publish_edge->forwarder_);
     publish_edge->forwarder_ = mock_forwarder;
 
-    // Test initial state - should be able to publish
-    EXPECT_TRUE(publish_edge->can_publish());
+    // Test initial state
     EXPECT_EQ(SrsEdgeStateInit, publish_edge->state_);
 
     // Test set_queue_size method - should delegate to forwarder
@@ -1525,11 +1543,10 @@ VOID TEST(PublishEdgeTest, InitializeSetQueueSizeAndCanPublish)
     EXPECT_EQ(queue_size, mock_forwarder->queue_size_);
 
     // Test initialize method - should initialize forwarder
-    HELPER_EXPECT_SUCCESS(publish_edge->initialize(source_ptr, mock_req.get()));
+    HELPER_EXPECT_SUCCESS(publish_edge->initialize(mock_req.get()));
     EXPECT_TRUE(mock_forwarder->initialize_called_);
 
-    // After initialization, should still be able to publish (state is still Init)
-    EXPECT_TRUE(publish_edge->can_publish());
+    // After initialization, the state is still Init
     EXPECT_EQ(SrsEdgeStateInit, publish_edge->state_);
 
     // Clean up: forwarder_ will be freed by publish_edge destructor
@@ -1540,7 +1557,6 @@ VOID TEST(PublishEdgeTest, ClientPublishProxyAndUnpublish)
     srs_error_t err;
 
     // Create mock dependencies
-    SrsSharedPtr<SrsLiveSource> source_ptr(new MockLiveSource());
     SrsUniquePtr<MockEdgeRequest> mock_req(new MockEdgeRequest("test.vhost", "live", "stream1"));
 
     // Create SrsPublishEdge
@@ -1552,7 +1568,7 @@ VOID TEST(PublishEdgeTest, ClientPublishProxyAndUnpublish)
     publish_edge->forwarder_ = mock_forwarder;
 
     // Initialize the publish edge
-    HELPER_EXPECT_SUCCESS(publish_edge->initialize(source_ptr, mock_req.get()));
+    HELPER_EXPECT_SUCCESS(publish_edge->initialize(mock_req.get()));
     EXPECT_EQ(SrsEdgeStateInit, publish_edge->state_);
 
     // Test on_client_publish - should start forwarder and transition to Publish state
@@ -1561,8 +1577,8 @@ VOID TEST(PublishEdgeTest, ClientPublishProxyAndUnpublish)
     EXPECT_EQ(SrsEdgeStatePublish, publish_edge->state_);
 
     // Test on_proxy_publish - should proxy message to forwarder
-    SrsUniquePtr<SrsRtmpCommonMessage> msg(new SrsRtmpCommonMessage());
-    HELPER_EXPECT_SUCCESS(publish_edge->on_proxy_publish(msg.get()));
+    SrsMediaPacket msg;
+    HELPER_EXPECT_SUCCESS(publish_edge->on_proxy_publish(&msg));
     EXPECT_TRUE(mock_forwarder->proxy_called_);
 
     // Test on_proxy_unpublish - should stop forwarder and transition back to Init state

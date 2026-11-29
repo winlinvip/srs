@@ -16,6 +16,7 @@
 #include <srs_app_http_api.hpp>
 #include <srs_app_http_conn.hpp>
 #include <srs_app_http_hooks.hpp>
+#include <srs_app_http_source.hpp>
 #include <srs_app_http_static.hpp>
 #include <srs_app_http_stream.hpp>
 #include <srs_app_edge.hpp>
@@ -45,6 +46,7 @@
 #include <srs_utest_ai19.hpp>
 #include <srs_utest_ai23.hpp>
 #include <srs_utest_ai34.hpp>
+#include <srs_utest_ai54.hpp>
 #include <srs_utest_ai36.hpp>
 #include <srs_utest_ai40.hpp>
 #include <srs_utest_ai42.hpp>
@@ -81,7 +83,7 @@ VOID TEST(AppForwardTest, PublishFailsWhenNoCoroutineCanBeCreatedForForwarder)
 
     SrsUniquePtr<MockAppConfigForForwardHub> config(new MockAppConfigForForwardHub());
     SrsUniquePtr<MockHttpHooksForForwardHub> hooks(new MockHttpHooksForForwardHub());
-    SrsUniquePtr<MockLiveSourceForOriginHub> source(new MockLiveSourceForOriginHub());
+    SrsUniquePtr<MockRtmpSourceForOriginHub> source(new MockRtmpSourceForOriginHub());
     SrsUniquePtr<MockRequest> req(new MockRequest("__defaultVhost__", "live", "livestream"));
 
     std::vector<std::string> destinations;
@@ -3532,7 +3534,7 @@ public:
 public:
     srs_error_t redirect()
     {
-        SrsSharedPtr<SrsLiveSource> source(new MockLiveSource());
+        SrsSharedPtr<SrsRtmpSource> source(new MockRtmpSource());
         return conn_->redirect_to_origin_cluster(source);
     }
 };
@@ -4094,21 +4096,27 @@ public:
 };
 
 // The HTTP server of an SRS that remuxes its RTMP streams to HTTP, made as SrsServer makes it, with the config loaded
-// from the test's text, and its own live sources and stream API registry for the scope of a test. An encoder publishes
-// and unpublishes through its live source, which asks the server to mount and unmount its HTTP stream, as SrsServer
-// does, and its messages go into the live source.
-class HttpStreamUtestServer : public ISrsLiveSourceHandler
+// from the test's text, and its own RTMP sources and stream API registry for the scope of a test. An encoder publishes
+// and unpublishes through its RTMP source, which asks the server to mount and unmount its HTTP stream, as SrsServer
+// does, and its messages go into the RTMP source.
+class HttpStreamUtestServer : public ISrsRtmpSourceHandler, public ISrsHttpSourceHandler
 {
 public:
     MockSrsConfig conf_;
     SrsStatistic stat_;
-    SrsLiveSourceManager sources_;
+    SrsOriginHubManager origin_hubs_;
+    SrsRtmpSourceManager sources_;
+    SrsHttpSourceManager http_sources_;
+    MockAppFactoryForEdgePuller pulls_;
+    SrsEdgePuller puller_;
     SrsHttpServer *server_;
     HttpStreamUtestRequest req_;
 
 private:
     SrsConfig *saved_config_;
-    SrsLiveSourceManager *saved_sources_;
+    SrsRtmpSourceManager *saved_sources_;
+    SrsHttpSourceManager *saved_http_sources_;
+    SrsOriginHubManager *saved_origin_hubs_;
     SrsStatistic *saved_stat_;
 
 public:
@@ -4119,17 +4127,30 @@ public:
         stat_.server_id_ = "vid-utest-server";
 
         saved_config_ = _srs_config;
-        saved_sources_ = _srs_sources;
+        saved_sources_ = _srs_rtmp_sources;
+        saved_http_sources_ = _srs_http_sources;
+        saved_origin_hubs_ = _srs_origin_hubs;
         saved_stat_ = _srs_stat;
         _srs_config = &conf_;
-        _srs_sources = &sources_;
+        _srs_rtmp_sources = &sources_;
+        _srs_http_sources = &http_sources_;
+        _srs_origin_hubs = &origin_hubs_;
         _srs_stat = &stat_;
+
+        // On an edge vhost, the RTMP and HTTP players of a stream pull it by the edge puller.
+        puller_.config_ = &conf_;
+        puller_.rtmp_sources_ = &sources_;
+        puller_.app_factory_ = &pulls_;
+        sources_.set_viewer_handler(&puller_);
+        http_sources_.set_viewer_handler(&puller_);
     }
     virtual ~HttpStreamUtestServer()
     {
         srs_freep(server_);
         _srs_config = saved_config_;
-        _srs_sources = saved_sources_;
+        _srs_rtmp_sources = saved_sources_;
+        _srs_http_sources = saved_http_sources_;
+        _srs_origin_hubs = saved_origin_hubs_;
         _srs_stat = saved_stat_;
     }
 
@@ -4173,33 +4194,47 @@ public:
         server_->http_unmount(r);
         srs_usleep(1 * SRS_UTIME_MILLISECONDS);
     }
-    SrsSharedPtr<SrsLiveSource> source(ISrsRequest *r = NULL)
+    SrsSharedPtr<SrsRtmpSource> source(ISrsRequest *r = NULL)
     {
-        SrsSharedPtr<SrsLiveSource> source;
+        SrsSharedPtr<SrsRtmpSource> source;
         srs_error_t err = sources_.fetch_or_create(r ? r : &req_, source);
         EXPECT_TRUE(err == srs_success) << srs_error_desc(err);
         srs_freep(err);
         source->handler_ = this;
+
+        SrsSharedPtr<SrsHttpSource> http_source;
+        err = http_sources_.fetch_or_create(r ? r : &req_, http_source);
+        EXPECT_TRUE(err == srs_success) << srs_error_desc(err);
+        srs_freep(err);
+        http_source->handler_ = this;
         return source;
     }
-    // Interface ISrsLiveSourceHandler, as SrsServer.
+    // Interface ISrsRtmpSourceHandler, as SrsServer, which has no coworkers here.
     virtual srs_error_t on_publish(ISrsRequest *r)
+    {
+        return srs_success;
+    }
+    virtual void on_unpublish(ISrsRequest *r)
+    {
+    }
+    // Interface ISrsHttpSourceHandler, as SrsServer.
+    virtual srs_error_t http_mount(ISrsRequest *r)
     {
         return server_->http_mount(r);
     }
-    virtual void on_unpublish(ISrsRequest *r)
+    virtual void http_unmount(ISrsRequest *r)
     {
         // A source still publishing when the test ends unpublishes as it is freed, after the server.
         if (server_) {
             server_->http_unmount(r);
         }
     }
-    // The encoder's messages, in order, as the RTMP connection passes them to the live source.
+    // The encoder's messages, in order, as the RTMP connection passes them to the RTMP source.
     srs_error_t send(const HttpStreamUtestBatch &batch)
     {
         srs_error_t err = srs_success;
 
-        SrsSharedPtr<SrsLiveSource> s = source();
+        SrsSharedPtr<SrsRtmpSource> s = source();
         for (int i = 0; i < (int)batch.size(); i++) {
             const HttpStreamUtestFrame &f = batch.at(i);
 
@@ -4857,8 +4892,11 @@ VOID TEST(AppHttpStreamTest, EdgePlayerWhileEdgeStopsPull_Refused)
     HELPER_ASSERT_SUCCESS(server.start("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
                                        "http_remux { enabled on; mount [vhost]/[app]/[stream].flv; } } "));
 
-    SrsSharedPtr<SrsLiveSource> source = server.source();
-    source->play_edge_->state_ = SrsEdgeStateIngestStopping;
+    SrsSharedPtr<SrsRtmpSource> source = server.source();
+    SrsPlayEdge *edge = server.pulls_.create_play_edge();
+    HELPER_ASSERT_SUCCESS(edge->initialize(source, &server.req_));
+    edge->state_ = SrsEdgeStateIngestStopping;
+    server.puller_.edges_[server.req_.get_stream_url()] = edge;
 
     if (true) {
         HttpStreamUtestPlayer player(&server, "/live/livestream.flv");
@@ -4871,7 +4909,57 @@ VOID TEST(AppHttpStreamTest, EdgePlayerWhileEdgeStopsPull_Refused)
 
     // The player's request mounted the stream, as an edge mounts on demand.
     EXPECT_TRUE(server.mounted(server.req_.get_stream_url()) != NULL);
-    source->play_edge_->state_ = SrsEdgeStateInit;
+    edge->state_ = SrsEdgeStateInit;
+    server.unmount(&server.req_);
+}
+
+// The socket of an HTTP player of an edge, which notes, each time it waits for the stream, how often the edge has
+// started and stopped its pull from the origin.
+class HttpStreamUtestEdgePlayerSocket : public HttpStreamUtestPlayerSocket
+{
+public:
+    MockAppFactoryForEdgePuller *pulls_;
+    int nb_starts_while_playing_;
+    int nb_stops_while_playing_;
+
+public:
+    HttpStreamUtestEdgePlayerSocket(HttpStreamUtestServer *server, MockAppFactoryForEdgePuller *pulls)
+        : HttpStreamUtestPlayerSocket(server)
+    {
+        pulls_ = pulls;
+        nb_starts_while_playing_ = -1;
+        nb_stops_while_playing_ = -1;
+    }
+    virtual bool on_wait(int n)
+    {
+        nb_starts_while_playing_ = pulls_->nb_starts_;
+        nb_stops_while_playing_ = pulls_->nb_stops_;
+        return n < 1;
+    }
+};
+
+// An HTTP-FLV player of an edge stream nobody plays yet: its request mounts the stream and the edge starts to pull it
+// from the origin while the player waits for it; when the player leaves, as the last player, the edge stops the pull.
+VOID TEST(AppHttpStreamTest, EdgeHttpPlayerStartsAndStopsPull)
+{
+    srs_error_t err;
+
+    HttpStreamUtestServer server;
+    HELPER_ASSERT_SUCCESS(server.start("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
+                                       "http_remux { enabled on; mount [vhost]/[app]/[stream].flv; } } "));
+
+    SrsSharedPtr<SrsRtmpSource> source = server.source();
+    HttpStreamUtestEdgePlayerSocket *io = new HttpStreamUtestEdgePlayerSocket(&server, &server.pulls_);
+    if (true) {
+        HttpStreamUtestPlayer player(&server, "/live/livestream.flv", io);
+        player.play();
+        EXPECT_EQ(1, io->nb_starts_while_playing_);
+        EXPECT_EQ(0, io->nb_stops_while_playing_);
+    }
+    EXPECT_EQ(1, server.pulls_.nb_starts_);
+    EXPECT_EQ(1, server.pulls_.nb_stops_);
+    EXPECT_FALSE(source->has_players());
+
     server.unmount(&server.req_);
 }
 

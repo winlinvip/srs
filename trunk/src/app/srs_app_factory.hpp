@@ -14,7 +14,7 @@
 class ISrsFileWriter;
 class ISrsFileReader;
 class SrsPath;
-class SrsLiveSource;
+class SrsRtmpSource;
 class ISrsOriginHub;
 class ISrsHourGlass;
 class ISrsHourGlassHandler;
@@ -23,6 +23,8 @@ class ISrsHttpClient;
 class ISrsFileReader;
 class ISrsFlvDecoder;
 class ISrsEdgeUpstream;
+class SrsPlayEdge;
+class ISrsPublishEdge;
 class ISrsHttpResponseReader;
 class ISrsRtspSendTrack;
 class ISrsRtspConnection;
@@ -75,7 +77,7 @@ public:
     virtual ISrsFileWriter *create_enc_file_writer() = 0;
     virtual ISrsFileReader *create_file_reader() = 0;
     virtual SrsPath *create_path() = 0;
-    virtual SrsLiveSource *create_live_source() = 0;
+    virtual SrsRtmpSource *create_rtmp_source() = 0;
     virtual ISrsOriginHub *create_origin_hub() = 0;
     virtual ISrsHourGlass *create_hourglass(const std::string &name, ISrsHourGlassHandler *handler, srs_utime_t interval) = 0;
     virtual ISrsBasicRtmpClient *create_rtmp_client(std::string url, srs_utime_t cto, srs_utime_t sto) = 0;
@@ -84,6 +86,8 @@ public:
     virtual ISrsFlvDecoder *create_flv_decoder() = 0;
     virtual ISrsEdgeUpstream *create_edge_flv_upstream(std::string schema) = 0;
     virtual ISrsEdgeUpstream *create_edge_rtmp_upstream(std::string redirect) = 0;
+    virtual SrsPlayEdge *create_play_edge() = 0;
+    virtual ISrsPublishEdge *create_publish_edge() = 0;
 #ifdef SRS_RTSP
     virtual ISrsRtspSendTrack *create_rtsp_audio_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc) = 0;
     virtual ISrsRtspSendTrack *create_rtsp_video_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc) = 0;
@@ -134,7 +138,7 @@ public:
     virtual ISrsFileWriter *create_enc_file_writer();
     virtual ISrsFileReader *create_file_reader();
     virtual SrsPath *create_path();
-    virtual SrsLiveSource *create_live_source();
+    virtual SrsRtmpSource *create_rtmp_source();
     virtual ISrsOriginHub *create_origin_hub();
     virtual ISrsHourGlass *create_hourglass(const std::string &name, ISrsHourGlassHandler *handler, srs_utime_t interval);
     virtual ISrsBasicRtmpClient *create_rtmp_client(std::string url, srs_utime_t cto, srs_utime_t sto);
@@ -143,6 +147,8 @@ public:
     virtual ISrsFlvDecoder *create_flv_decoder();
     virtual ISrsEdgeUpstream *create_edge_flv_upstream(std::string schema);
     virtual ISrsEdgeUpstream *create_edge_rtmp_upstream(std::string redirect);
+    virtual SrsPlayEdge *create_play_edge();
+    virtual ISrsPublishEdge *create_publish_edge();
 #ifdef SRS_RTSP
     virtual ISrsRtspSendTrack *create_rtsp_audio_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc);
     virtual ISrsRtspSendTrack *create_rtsp_video_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc);

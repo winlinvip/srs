@@ -9,13 +9,21 @@
 
 #include <srs_core.hpp>
 
+#include <string>
+
 #include <srs_core_autofree.hpp>
 #include <srs_kernel_codec.hpp>
 
 class ISrsRequest;
+class ISrsAppConfig;
+class ISrsRtmpSourceManager;
+class ISrsRtcSourceManager;
+class ISrsSrtSourceManager;
 class SrsMediaPacket;
-class SrsLiveSource;
+class SrsRtmpSource;
 class SrsRtcSource;
+class SrsSrtSource;
+class SrsHttpSource;
 class SrsRtmpFormat;
 class SrsMetaCache;
 class SrsRtpPacket;
@@ -29,6 +37,57 @@ class ISrsStreamBridge;
 class SrsSrtFrameBuilder;
 class SrsSrtPacket;
 class ISrsAppFactory;
+class ISrsPublishEdge;
+class ISrsOriginHub;
+
+enum SrsStreamProtocol {
+    SrsStreamProtocolRtmp = 0,
+    SrsStreamProtocolSrt,
+    SrsStreamProtocolRtc,
+    // The pull of an edge, which brings the stream of its origin to the edge's RTMP source.
+    SrsStreamProtocolEdgePull,
+};
+
+// The bridges a publisher's stream goes through, by its protocol and its vhost config. It only routes: the stream
+// publish token already admits one publisher per stream over any protocol. No bridge feeds the publisher's own
+// protocol, and an edge vhost converts nothing: it has the one to HTTP, which only remuxes the RTMP stream, and for an
+// RTMP publisher the one to its origin, never for the edge pull, whose stream comes from the origin. Only an origin has
+// the origin hub, which every publisher feeds through the RTMP source.
+class SrsBridgeSwitches
+{
+public:
+    bool rtmp_to_rtc_;
+    bool rtmp_to_rtsp_;
+    bool srt_to_rtmp_;
+    bool srt_to_rtc_;
+    bool rtc_to_rtmp_;
+    bool rtmp_to_http_;
+    bool rtmp_to_origin_;
+    bool rtmp_to_hub_;
+
+public:
+    SrsBridgeSwitches();
+    virtual ~SrsBridgeSwitches();
+
+public:
+    void initialize(ISrsAppConfig *config, SrsStreamProtocol publisher, std::string vhost);
+};
+
+// Told when a source gets a player and loses one, by a source whose stream must be brought to this server for its
+// players, such as the stream an edge pulls from its origin. Told too when a publisher of this server starts and stops
+// to publish the source, which then needs no stream brought for its players.
+class ISrsStreamViewerHandler
+{
+public:
+    ISrsStreamViewerHandler();
+    virtual ~ISrsStreamViewerHandler();
+
+public:
+    virtual srs_error_t on_viewer_start(ISrsRequest *r) = 0;
+    virtual void on_viewer_stop(ISrsRequest *r) = 0;
+    virtual srs_error_t on_local_publish(ISrsRequest *r) = 0;
+    virtual void on_local_unpublish(ISrsRequest *r) = 0;
+};
 
 class ISrsFrameTarget
 {
@@ -60,7 +119,11 @@ public:
     virtual srs_error_t on_srt_packet(SrsSrtPacket *pkt) = 0;
 };
 
-class ISrsRtmpBridge : public ISrsFrameTarget
+// The RTMP source's one bridge, to WebRTC and RTSP by converting each frame, and to HTTP by passing the messages as they
+// are, since the HTTP stream is the RTMP stream in another container, with the flags and the GOP cache settings the
+// RTMP source parsed from the stream. On an edge, it pushes the messages to the origin as they are. On an origin, it feeds
+// the origin hub of the stream with the format the RTMP source parsed.
+class ISrsRtmpBridge
 {
 public:
     ISrsRtmpBridge();
@@ -70,6 +133,13 @@ public:
     virtual srs_error_t initialize(ISrsRequest *r) = 0;
     virtual srs_error_t on_publish() = 0;
     virtual void on_unpublish() = 0;
+    virtual srs_error_t on_meta_data(SrsMediaPacket *shared_metadata, bool drop_for_reduce) = 0;
+    virtual srs_error_t on_audio(SrsMediaPacket *shared_audio, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce) = 0;
+    virtual srs_error_t on_video(SrsMediaPacket *shared_video, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce) = 0;
+    virtual void set_cache(bool enabled) = 0;
+    virtual void set_gop_cache_max_frames(int v) = 0;
+    // Whether a source this bridge feeds has a player.
+    virtual bool has_players() = 0;
 };
 
 class SrsRtmpBridge : public ISrsRtmpBridge
@@ -90,6 +160,9 @@ SRS_DECLARE_PRIVATE: // clang-format on
 #ifdef SRS_RTSP
     SrsSharedPtr<SrsRtspSource> rtsp_target_;
 #endif
+    SrsSharedPtr<SrsHttpSource> http_target_;
+    ISrsPublishEdge *origin_target_;
+    SrsSharedPtr<ISrsOriginHub> hub_target_;
 
 public:
     SrsRtmpBridge(ISrsAppFactory *factory);
@@ -101,11 +174,22 @@ public:
 #ifdef SRS_RTSP
     void enable_rtmp2rtsp(SrsSharedPtr<SrsRtspSource> rtsp_source);
 #endif
+    void enable_rtmp2http(SrsSharedPtr<SrsHttpSource> http_source);
+    // Takes the push to the origin, which this bridge frees.
+    void enable_rtmp2origin(ISrsPublishEdge *origin);
+    void enable_rtmp2hub(SrsSharedPtr<ISrsOriginHub> hub);
 
 public:
     virtual srs_error_t initialize(ISrsRequest *r);
     virtual srs_error_t on_publish();
     virtual void on_unpublish();
+    virtual srs_error_t on_meta_data(SrsMediaPacket *shared_metadata, bool drop_for_reduce);
+    virtual srs_error_t on_audio(SrsMediaPacket *shared_audio, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce);
+    virtual srs_error_t on_video(SrsMediaPacket *shared_video, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce);
+    virtual void set_cache(bool enabled);
+    virtual void set_gop_cache_max_frames(int v);
+    virtual bool has_players();
+    // Converts a frame for the WebRTC and RTSP targets.
     virtual srs_error_t on_frame(SrsMediaPacket *frame);
 };
 
@@ -130,7 +214,7 @@ SRS_DECLARE_PRIVATE: // clang-format on
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
     SrsSrtFrameBuilder *frame_builder_;
-    SrsSharedPtr<SrsLiveSource> rtmp_target_;
+    SrsSharedPtr<SrsRtmpSource> rtmp_target_;
 #ifdef SRS_FFMPEG_FIT
     SrsRtcRtpBuilder *rtp_builder_;
 #endif
@@ -143,7 +227,7 @@ public:
 
 public:
     bool empty();
-    void enable_srt2rtmp(SrsSharedPtr<SrsLiveSource> rtmp_source);
+    void enable_srt2rtmp(SrsSharedPtr<SrsRtmpSource> rtmp_source);
     void enable_srt2rtc(SrsSharedPtr<SrsRtcSource> rtc_source);
 
 public:
@@ -179,7 +263,7 @@ SRS_DECLARE_PRIVATE: // clang-format on
 #ifdef SRS_FFMPEG_FIT
     SrsRtcFrameBuilder *frame_builder_;
 #endif
-    SrsSharedPtr<SrsLiveSource> rtmp_target_;
+    SrsSharedPtr<SrsRtmpSource> rtmp_target_;
 
 public:
     SrsRtcBridge(ISrsAppFactory *factory);
@@ -187,7 +271,7 @@ public:
 
 public:
     bool empty();
-    void enable_rtc2rtmp(SrsSharedPtr<SrsLiveSource> rtmp_target);
+    void enable_rtc2rtmp(SrsSharedPtr<SrsRtmpSource> rtmp_target);
 
 public:
     virtual srs_error_t initialize(ISrsRequest *r);

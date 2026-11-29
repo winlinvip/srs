@@ -10,19 +10,22 @@
 #include <srs_core.hpp>
 
 #include <srs_app_st.hpp>
+#include <srs_app_stream_bridge.hpp>
 #include <srs_core_autofree.hpp>
 #include <srs_kernel_file.hpp>
 
+#include <map>
 #include <string>
 
 class SrsStSocket;
 class SrsRtmpServer;
-class SrsLiveSource;
+class SrsRtmpSource;
 class ISrsRequest;
 class SrsPlayEdge;
 class SrsPublishEdge;
 class SrsRtmpClient;
 class SrsRtmpCommonMessage;
+class SrsMediaPacket;
 class SrsMessageQueue;
 class ISrsProtocolReadWriter;
 class SrsKbps;
@@ -38,7 +41,8 @@ class ISrsBasicRtmpClient;
 class ISrsHttpClient;
 class ISrsFileReader;
 class ISrsFlvDecoder;
-class ISrsLiveSource;
+class ISrsRtmpSourceManager;
+class ISrsRtmpSource;
 class ISrsPlayEdge;
 class ISrsPublishEdge;
 class ISrsAppFactory;
@@ -164,7 +168,7 @@ public:
     virtual ~ISrsEdgeIngester();
 
 public:
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayEdge *e, ISrsRequest *r) = 0;
+    virtual srs_error_t initialize(SrsSharedPtr<SrsRtmpSource> s, ISrsPlayEdge *e, ISrsRequest *r) = 0;
     virtual srs_error_t start() = 0;
     virtual void stop() = 0;
 };
@@ -178,8 +182,10 @@ SRS_DECLARE_PRIVATE: // clang-format on
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
-    // A raw pointer, not a shared one, since the source owns this object.
-    ISrsLiveSource *source_;
+    // A raw pointer, not a shared one, since the play edge that owns this object holds the source.
+    ISrsRtmpSource *source_;
+    // Whether the pull publishes the source, which it does in its coroutine, before it connects to the origin.
+    bool published_;
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
@@ -194,7 +200,7 @@ public:
     virtual ~SrsEdgeIngester();
 
 public:
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayEdge *e, ISrsRequest *r);
+    virtual srs_error_t initialize(SrsSharedPtr<SrsRtmpSource> s, ISrsPlayEdge *e, ISrsRequest *r);
     virtual srs_error_t start();
     virtual void stop();
 
@@ -219,10 +225,10 @@ public:
 
 public:
     virtual void set_queue_size(srs_utime_t queue_size) = 0;
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r) = 0;
+    virtual srs_error_t initialize(ISrsPublishEdge *e, ISrsRequest *r) = 0;
     virtual srs_error_t start() = 0;
     virtual void stop() = 0;
-    virtual srs_error_t proxy(SrsRtmpCommonMessage *msg) = 0;
+    virtual srs_error_t proxy(SrsMediaPacket *msg) = 0;
 };
 
 class SrsEdgeForwarder : public ISrsCoroutineHandler, public ISrsEdgeForwarder
@@ -231,11 +237,6 @@ class SrsEdgeForwarder : public ISrsCoroutineHandler, public ISrsEdgeForwarder
 SRS_DECLARE_PRIVATE: // clang-format on
     ISrsAppConfig *config_;
     ISrsAppFactory *app_factory_;
-
-// clang-format off
-SRS_DECLARE_PRIVATE: // clang-format on
-    // A raw pointer, not a shared one, since the source owns this object.
-    ISrsLiveSource *source_;
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
@@ -257,7 +258,7 @@ public:
     virtual void set_queue_size(srs_utime_t queue_size);
 
 public:
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r);
+    virtual srs_error_t initialize(ISrsPublishEdge *e, ISrsRequest *r);
     virtual srs_error_t start();
     virtual void stop();
 
@@ -269,7 +270,7 @@ SRS_DECLARE_PRIVATE: // clang-format on
     virtual srs_error_t do_cycle();
 
 public:
-    virtual srs_error_t proxy(SrsRtmpCommonMessage *msg);
+    virtual srs_error_t proxy(SrsMediaPacket *msg);
 };
 
 class ISrsPlayEdge
@@ -288,22 +289,72 @@ class SrsPlayEdge : public ISrsPlayEdge
 SRS_DECLARE_PRIVATE: // clang-format on
     SrsEdgeState state_;
     ISrsEdgeIngester *ingester_;
+    // The players of every protocol that the pull serves.
+    int nb_clients_;
+    // Whether a publisher of this edge publishes the stream, so its players need no pull.
+    bool local_publisher_;
+    // The pull publishes to the source, which the edge keeps while it pulls.
+    SrsSharedPtr<SrsRtmpSource> source_;
+    ISrsRequest *req_;
 
 public:
     SrsPlayEdge();
     virtual ~SrsPlayEdge();
 
 public:
-    // The req is always the source's: the edge does not trust its clients, so with auth on, the
-    // origin validates them.
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> source, ISrsRequest *req);
+    // One req serves every player, with the auth of the latest: the edge does not trust its clients, so with
+    // auth on, the origin validates them.
+    virtual srs_error_t initialize(SrsSharedPtr<SrsRtmpSource> source, ISrsRequest *req);
+    virtual void update_auth(ISrsRequest *req);
+    // The first player starts the pull, and the last one stops it.
     virtual srs_error_t on_client_play();
-    virtual void on_all_client_stop();
+    virtual void on_client_stop();
+    virtual bool has_clients();
+    // A local publisher stops the pull, and when it leaves while players remain, the pull starts again.
+    virtual srs_error_t on_local_publish();
+    virtual srs_error_t on_local_unpublish();
+    virtual bool has_local_publisher();
+
+// clang-format off
+SRS_DECLARE_PRIVATE: // clang-format on
+    void stop_pull();
 
 public:
     virtual srs_error_t on_ingest_play();
 };
 
+// Pulls the stream of an edge vhost from its origin into its RTMP source while it has players of any protocol, such as
+// RTMP and HTTP, and no publisher of this edge, by one play edge per stream. On an origin it does nothing.
+class SrsEdgePuller : public ISrsStreamViewerHandler
+{
+// clang-format off
+SRS_DECLARE_PRIVATE: // clang-format on
+    ISrsAppConfig *config_;
+    ISrsRtmpSourceManager *rtmp_sources_;
+    ISrsAppFactory *app_factory_;
+
+// clang-format off
+SRS_DECLARE_PRIVATE: // clang-format on
+    // The pull of each stream, by its URL, which its players of every protocol share.
+    std::map<std::string, SrsPlayEdge *> edges_;
+
+public:
+    SrsEdgePuller();
+    virtual ~SrsEdgePuller();
+
+public:
+    virtual srs_error_t on_viewer_start(ISrsRequest *r);
+    virtual void on_viewer_stop(ISrsRequest *r);
+    virtual srs_error_t on_local_publish(ISrsRequest *r);
+    virtual void on_local_unpublish(ISrsRequest *r);
+
+// clang-format off
+SRS_DECLARE_PRIVATE: // clang-format on
+    srs_error_t fetch_or_create(ISrsRequest *r, SrsPlayEdge *&pedge, bool &created);
+    void drop(std::string url, SrsPlayEdge *edge);
+};
+
+// Pushes the stream of a publisher on an edge vhost to its origin, as the RTMP source's bridge feeds it.
 class ISrsPublishEdge
 {
 public:
@@ -311,6 +362,11 @@ public:
     virtual ~ISrsPublishEdge();
 
 public:
+    virtual void set_queue_size(srs_utime_t queue_size) = 0;
+    virtual srs_error_t initialize(ISrsRequest *req) = 0;
+    virtual srs_error_t on_client_publish() = 0;
+    virtual srs_error_t on_proxy_publish(SrsMediaPacket *msg) = 0;
+    virtual void on_proxy_unpublish() = 0;
 };
 
 class SrsPublishEdge : public ISrsPublishEdge
@@ -319,6 +375,8 @@ class SrsPublishEdge : public ISrsPublishEdge
 SRS_DECLARE_PRIVATE: // clang-format on
     SrsEdgeState state_;
     ISrsEdgeForwarder *forwarder_;
+    // A copy of the source's request at publish, which its players update while the push connects to the origins.
+    ISrsRequest *req_;
 
 public:
     SrsPublishEdge();
@@ -328,10 +386,9 @@ public:
     virtual void set_queue_size(srs_utime_t queue_size);
 
 public:
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> source, ISrsRequest *req);
-    virtual bool can_publish();
+    virtual srs_error_t initialize(ISrsRequest *req);
     virtual srs_error_t on_client_publish();
-    virtual srs_error_t on_proxy_publish(SrsRtmpCommonMessage *msg);
+    virtual srs_error_t on_proxy_publish(SrsMediaPacket *msg);
     virtual void on_proxy_unpublish();
 };
 

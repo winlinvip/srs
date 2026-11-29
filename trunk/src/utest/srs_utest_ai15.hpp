@@ -826,16 +826,16 @@ public:
     virtual int64_t get_send_bytes();
 };
 
-// Mock SrsLiveConsumer for testing SrsRtmpConn::process_play_control_msg()
-class MockLiveConsumerForPlayControl : public SrsLiveConsumer
+// Mock SrsRtmpConsumer for testing SrsRtmpConn::process_play_control_msg()
+class MockRtmpConsumerForPlayControl : public SrsRtmpConsumer
 {
 public:
     int on_play_client_pause_count_;
     bool last_pause_state_;
 
 public:
-    MockLiveConsumerForPlayControl(ISrsLiveSource *source);
-    virtual ~MockLiveConsumerForPlayControl();
+    MockRtmpConsumerForPlayControl(ISrsRtmpSource *source);
+    virtual ~MockRtmpConsumerForPlayControl();
 
 public:
     virtual srs_error_t on_play_client_pause(bool is_pause);
@@ -1046,6 +1046,7 @@ public:
 class MockAppConfigForAcquirePublish : public MockAppConfigForRtmpConn
 {
 public:
+    bool edge_;
     bool rtc_server_enabled_;
     bool rtc_enabled_;
     bool srt_enabled_;
@@ -1063,6 +1064,7 @@ public:
     virtual bool get_srt_enabled(std::string vhost);
     virtual bool get_rtsp_server_enabled();
     virtual bool get_rtsp_enabled(std::string vhost);
+    virtual bool get_vhost_is_edge(std::string vhost);
 };
 
 #endif

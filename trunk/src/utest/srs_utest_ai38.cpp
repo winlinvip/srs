@@ -269,6 +269,14 @@ SrsRtmpCommonMessage *mock_edge_message(int type, int size, char value)
     return msg;
 }
 
+SrsMediaPacket *mock_edge_packet(int type, int size, char value)
+{
+    SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(type, size, value));
+    SrsMediaPacket pkt;
+    msg->to_msg(&pkt);
+    return pkt.copy();
+}
+
 // The call an origin sends for an RTMP 302: an error status, with the next URL in ex.
 static SrsCallPacket *mock_edge_redirect_call(std::string level, std::string key, std::string url)
 {
@@ -284,8 +292,9 @@ static SrsCallPacket *mock_edge_redirect_call(std::string level, std::string key
     return call;
 }
 
-// Start publishes the source, then pulls in a new coroutine, which takes its own cid.
-VOID TEST(EdgeIngesterCycleTest, StartPublishesSourceAndStartsCoroutine)
+// Start pulls in a new coroutine, which takes its own cid. A pull stopped before its coroutine published the source
+// leaves the source alone.
+VOID TEST(EdgeIngesterCycleTest, StartStartsCoroutine)
 {
     srs_error_t err;
 
@@ -294,29 +303,55 @@ VOID TEST(EdgeIngesterCycleTest, StartPublishesSourceAndStartsCoroutine)
     f.factory_.coroutine_ = trd;
 
     HELPER_EXPECT_SUCCESS(f.ingester_->start());
-    EXPECT_EQ(1, f.source_.on_publish_count_);
+    EXPECT_EQ(0, f.source_.on_publish_count_);
     EXPECT_EQ(1, f.factory_.create_coroutine_count_);
     EXPECT_EQ("edge-igs", f.factory_.coroutine_name_);
     EXPECT_TRUE(f.factory_.coroutine_cid_.empty());
     EXPECT_TRUE(f.ingester_->trd_ == trd);
     EXPECT_EQ(1, trd->start_count_);
 
-    // Stop stops the coroutine, closes the upstream and unpublishes the source.
     f.ingester_->stop();
     EXPECT_EQ(1, trd->stop_count_);
+    EXPECT_EQ(0, f.source_.on_unpublish_count_);
+}
+
+// The pull publishes the source as the edge pull, once, before it connects to the origin, and unpublishes it when it
+// stops.
+VOID TEST(EdgeIngesterCycleTest, DoCyclePublishesSourceOnce)
+{
+    MockEdgeIngesterFixture f(0);
+
+    for (int i = 0; i < 2; i++) {
+        srs_error_t err = f.ingester_->do_cycle();
+        EXPECT_EQ(ERROR_THREAD_DUMMY, srs_error_code(err));
+        srs_freep(err);
+    }
+    EXPECT_EQ(1, f.source_.on_publish_count_);
+    EXPECT_EQ(SrsStreamProtocolEdgePull, f.source_.publisher_);
+    EXPECT_EQ(0, f.factory_.connect_count_);
+
+    f.ingester_->stop();
     EXPECT_EQ(1, f.source_.on_unpublish_count_);
 }
 
-// A source that refuses the publish starts no coroutine.
-VOID TEST(EdgeIngesterCycleTest, StartFailsWhenSourceRefusesPublish)
+// A source that refuses the publish, such as while the HTTP stream of its last publisher is torn down, is cleaned up
+// and not pulled for; the next try publishes it.
+VOID TEST(EdgeIngesterCycleTest, DoCycleRetriesRefusedPublish)
 {
     MockEdgeIngesterFixture f(0);
     f.source_.on_publish_error_ = srs_error_new(ERROR_SYSTEM_STREAM_BUSY, "mock busy");
 
-    srs_error_t err = f.ingester_->start();
+    srs_error_t err = f.ingester_->do_cycle();
     EXPECT_EQ(ERROR_SYSTEM_STREAM_BUSY, srs_error_code(err));
     srs_freep(err);
-    EXPECT_EQ(0, f.factory_.create_coroutine_count_);
+    EXPECT_EQ(1, f.source_.on_unpublish_count_);
+    EXPECT_EQ(0, f.trd()->pull_count_);
+
+    srs_freep(f.source_.on_publish_error_);
+    err = f.ingester_->do_cycle();
+    EXPECT_EQ(ERROR_THREAD_DUMMY, srs_error_code(err));
+    srs_freep(err);
+    EXPECT_EQ(2, f.source_.on_publish_count_);
 }
 
 VOID TEST(EdgeIngesterCycleTest, StartFailsWhenCoroutineFails)
@@ -329,7 +364,7 @@ VOID TEST(EdgeIngesterCycleTest, StartFailsWhenCoroutineFails)
     srs_error_t err = f.ingester_->start();
     EXPECT_EQ(ERROR_ST_CREATE_CYCLE_THREAD, srs_error_code(err));
     srs_freep(err);
-    EXPECT_EQ(1, f.source_.on_publish_count_);
+    EXPECT_EQ(0, f.source_.on_publish_count_);
 }
 
 // The cycle quits as soon as the coroutine is stopped, before or after a pull from the origin.
@@ -622,8 +657,8 @@ VOID TEST(EdgeForwarderCycleTest, DoCycleSendsQueuedMessages)
     forwarder->trd_ = trd;
 
     for (int i = 0; i < 2; i++) {
-        SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(RTMP_MSG_VideoMessage, 8, (char)(0x17 + i)));
-        msg->header_.timestamp_ = 40 * i;
+        SrsUniquePtr<SrsMediaPacket> msg(mock_edge_packet(RTMP_MSG_VideoMessage, 8, (char)(0x17 + i)));
+        msg->timestamp_ = 40 * i;
         HELPER_EXPECT_SUCCESS(forwarder->proxy(msg.get()));
     }
 
@@ -654,7 +689,7 @@ VOID TEST(EdgeForwarderCycleTest, DoCycleKeepsOriginError)
     srs_freep(forwarder->trd_);
     forwarder->trd_ = new MockCoroutineForForwarder(2);
 
-    SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(RTMP_MSG_VideoMessage, 8, 0x17));
+    SrsUniquePtr<SrsMediaPacket> msg(mock_edge_packet(RTMP_MSG_VideoMessage, 8, 0x17));
     HELPER_EXPECT_SUCCESS(forwarder->proxy(msg.get()));
 
     err = forwarder->do_cycle();
@@ -682,7 +717,7 @@ VOID TEST(EdgeForwarderCycleTest, CycleKeepsSendError)
     srs_freep(forwarder->trd_);
     forwarder->trd_ = new MockCoroutineForForwarder(100);
 
-    SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(RTMP_MSG_VideoMessage, 8, 0x17));
+    SrsUniquePtr<SrsMediaPacket> msg(mock_edge_packet(RTMP_MSG_VideoMessage, 8, 0x17));
     HELPER_EXPECT_SUCCESS(forwarder->proxy(msg.get()));
 
     err = forwarder->cycle();
@@ -2045,7 +2080,7 @@ VOID TEST(MpegtsOverUdpTsTest, InitializeTakesOutputOfConfig)
     caster->config_ = NULL;
 }
 
-MockEdgeForwarderForLiveSource::MockEdgeForwarderForLiveSource()
+MockEdgeForwarderForPublishEdge::MockEdgeForwarderForPublishEdge()
 {
     start_count_ = 0;
     stop_count_ = 0;
@@ -2053,71 +2088,71 @@ MockEdgeForwarderForLiveSource::MockEdgeForwarderForLiveSource()
     start_error_ = srs_success;
 }
 
-MockEdgeForwarderForLiveSource::~MockEdgeForwarderForLiveSource()
+MockEdgeForwarderForPublishEdge::~MockEdgeForwarderForPublishEdge()
 {
     srs_freep(start_error_);
 }
 
-void MockEdgeForwarderForLiveSource::set_queue_size(srs_utime_t queue_size)
+void MockEdgeForwarderForPublishEdge::set_queue_size(srs_utime_t queue_size)
 {
 }
 
-srs_error_t MockEdgeForwarderForLiveSource::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r)
+srs_error_t MockEdgeForwarderForPublishEdge::initialize(ISrsPublishEdge *e, ISrsRequest *r)
 {
     return srs_success;
 }
 
-srs_error_t MockEdgeForwarderForLiveSource::start()
+srs_error_t MockEdgeForwarderForPublishEdge::start()
 {
     start_count_++;
     return srs_error_copy(start_error_);
 }
 
-void MockEdgeForwarderForLiveSource::stop()
+void MockEdgeForwarderForPublishEdge::stop()
 {
     stop_count_++;
 }
 
-srs_error_t MockEdgeForwarderForLiveSource::proxy(SrsRtmpCommonMessage *msg)
+srs_error_t MockEdgeForwarderForPublishEdge::proxy(SrsMediaPacket *msg)
 {
     proxy_count_++;
     return srs_success;
 }
 
-// A publish to an edge source goes to its publish edge: the publish starts the push to the origin,
-// each message is proxied, and the unpublish stops the push.
-VOID TEST(LiveSourceEdgeTest, EdgePublishGoesToPublishEdge)
+// A publish on an edge goes to its publish edge: the publish starts the push to the origin, each message is proxied,
+// and the unpublish stops the push.
+VOID TEST(RtmpSourceEdgeTest, EdgePublishGoesToPublishEdge)
 {
     srs_error_t err;
 
-    SrsUniquePtr<SrsLiveSource> source(new SrsLiveSource());
-    MockEdgeForwarderForLiveSource *forwarder = new MockEdgeForwarderForLiveSource();
-    srs_freep(source->publish_edge_->forwarder_);
-    source->publish_edge_->forwarder_ = forwarder;
+    SrsUniquePtr<SrsPublishEdge> edge(new SrsPublishEdge());
+    MockEdgeForwarderForPublishEdge *forwarder = new MockEdgeForwarderForPublishEdge();
+    srs_freep(edge->forwarder_);
+    edge->forwarder_ = forwarder;
 
-    HELPER_EXPECT_SUCCESS(source->on_edge_start_publish());
+    HELPER_EXPECT_SUCCESS(edge->on_client_publish());
     EXPECT_EQ(1, forwarder->start_count_);
-    EXPECT_EQ(SrsEdgeStatePublish, source->publish_edge_->state_);
+    EXPECT_EQ(SrsEdgeStatePublish, edge->state_);
 
-    // A second publisher is refused while the first one publishes.
-    err = source->on_edge_start_publish();
+    // A second publish is refused while the first one publishes.
+    err = edge->on_client_publish();
     EXPECT_EQ(ERROR_RTMP_EDGE_PUBLISH_STATE, srs_error_code(err));
     srs_freep(err);
     EXPECT_EQ(1, forwarder->start_count_);
 
-    SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(RTMP_MSG_VideoMessage, 8, 0x17));
-    HELPER_EXPECT_SUCCESS(source->on_edge_proxy_publish(msg.get()));
+    SrsUniquePtr<SrsMediaPacket> msg(mock_edge_packet(RTMP_MSG_VideoMessage, 8, 0x17));
+    HELPER_EXPECT_SUCCESS(edge->on_proxy_publish(msg.get()));
     EXPECT_EQ(1, forwarder->proxy_count_);
 
-    source->on_edge_proxy_unpublish();
+    edge->on_proxy_unpublish();
     EXPECT_EQ(1, forwarder->stop_count_);
-    EXPECT_EQ(SrsEdgeStateInit, source->publish_edge_->state_);
+    EXPECT_EQ(SrsEdgeStateInit, edge->state_);
 }
 
 // The source plays with the jitter algorithm of its vhost, off until it is configured.
-VOID TEST(LiveSourceEdgeTest, JitterIsOffByDefault)
+VOID TEST(RtmpSourceEdgeTest, JitterIsOffByDefault)
 {
-    SrsUniquePtr<SrsLiveSource> source(new SrsLiveSource());
+    SrsUniquePtr<SrsRtmpSource> source(new SrsRtmpSource());
     EXPECT_EQ(SrsRtmpJitterAlgorithmOFF, source->jitter());
 
     source->jitter_algorithm_ = SrsRtmpJitterAlgorithmZERO;
@@ -2125,7 +2160,7 @@ VOID TEST(LiveSourceEdgeTest, JitterIsOffByDefault)
 }
 
 // The GOP cache starts at the time of its first packet, or 0 when it is empty.
-VOID TEST(LiveSourceEdgeTest, GopCacheStartsAtFirstPacket)
+VOID TEST(RtmpSourceEdgeTest, GopCacheStartsAtFirstPacket)
 {
     SrsUniquePtr<SrsGopCache> cache(new SrsGopCache());
     EXPECT_EQ(0, cache->start_time());
@@ -2146,7 +2181,7 @@ extern bool srs_hls_can_continue(int ret, SrsMediaPacket *sh, SrsMediaPacket *ms
 
 // HLS goes on after a decode error only for a packet of the size of the sequence header, which
 // is taken as a copy of the sequence header.
-VOID TEST(LiveSourceEdgeTest, HlsContinuesOnlyForSequenceHeaderCopy)
+VOID TEST(RtmpSourceEdgeTest, HlsContinuesOnlyForSequenceHeaderCopy)
 {
     SrsMediaPacket sh;
     sh.wrap(new char[4], 4);

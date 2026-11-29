@@ -4788,24 +4788,53 @@ VOID TEST(AppHttpStreamTest, NewPlayerDuringTeardown_Refused)
     EXPECT_TRUE(server.streams()->streamHandlers_.empty());
 }
 
+// The encoder of a new connection, which publishes the stream again on a coroutine of its own.
+class HttpStreamUtestRepublisher : public ISrsCoroutineHandler
+{
+public:
+    HttpStreamUtestServer *server_;
+    srs_error_t err_;
+    bool done_;
+
+public:
+    HttpStreamUtestRepublisher(HttpStreamUtestServer *server)
+    {
+        server_ = server;
+        err_ = srs_success;
+        done_ = false;
+    }
+    virtual ~HttpStreamUtestRepublisher()
+    {
+        srs_freep(err_);
+    }
+
+public:
+    virtual srs_error_t cycle()
+    {
+        err_ = server_->publish();
+        done_ = true;
+        return srs_success;
+    }
+};
+
 // The socket of an HTTP-FLV player that still plays when its encoder unpublishes: at its first wait the encoder
-// unpublishes, then publishes again at once, which is refused while the teardown waits for this player, and the refused
-// publish is released, as the RTMP connection releases it.
+// unpublishes, and reconnects at once, while the teardown waits for this player to leave.
 class HttpStreamUtestRepublishPlayerSocket : public HttpStreamUtestPlayerSocket
 {
 public:
-    srs_error_t republish_err_;
-    int nb_teardowns_;
+    SrsSTCoroutine *republish_;
+    HttpStreamUtestRepublisher *republisher_;
+    bool published_before_left_;
 
 public:
-    HttpStreamUtestRepublishPlayerSocket(HttpStreamUtestServer *server) : HttpStreamUtestPlayerSocket(server)
+    HttpStreamUtestRepublishPlayerSocket(HttpStreamUtestServer *server, SrsSTCoroutine *republish, HttpStreamUtestRepublisher *republisher) : HttpStreamUtestPlayerSocket(server)
     {
-        republish_err_ = srs_success;
-        nb_teardowns_ = 0;
+        republish_ = republish;
+        republisher_ = republisher;
+        published_before_left_ = false;
     }
     virtual ~HttpStreamUtestRepublishPlayerSocket()
     {
-        srs_freep(republish_err_);
     }
 
 public:
@@ -4816,17 +4845,19 @@ public:
         }
 
         server_->unpublish();
-        republish_err_ = server_->publish();
-        server_->unpublish();
-        nb_teardowns_ = (int)server_->streams()->destroyers_.size();
+        srs_error_t err = republish_->start();
+        EXPECT_TRUE(err == srs_success) << srs_error_desc(err);
+        srs_freep(err);
+        srs_usleep(1 * SRS_UTIME_MILLISECONDS);
+        published_before_left_ = republisher_->done_;
         return true;
     }
 };
 
-// An encoder reconnects while an HTTP-FLV player of its stream has not left yet. The publish is refused while the
-// teardown of the stream waits for the player, and the release of the refused publish starts no second teardown. Once
-// the player left, the encoder publishes again; a later unpublish frees the teardowns that are done.
-VOID TEST(AppHttpStreamTest, EncoderRepublishesDuringTeardown_RefusedThenPublishesAgain)
+// An encoder reconnects while an HTTP-FLV player of its stream has not left yet. The publish waits while the teardown
+// of the stream waits for the player; once the player left, the encoder publishes and its stream is mounted again. A
+// later unpublish frees the teardown that is done.
+VOID TEST(AppHttpStreamTest, EncoderRepublishesDuringTeardown_WaitsThenPublishes)
 {
     srs_error_t err;
 
@@ -4835,19 +4866,21 @@ VOID TEST(AppHttpStreamTest, EncoderRepublishesDuringTeardown_RefusedThenPublish
     HELPER_ASSERT_SUCCESS(server.publish());
     HELPER_ASSERT_SUCCESS(server.send(hstream_gop()));
 
-    HttpStreamUtestRepublishPlayerSocket *io = new HttpStreamUtestRepublishPlayerSocket(&server);
+    HttpStreamUtestRepublisher republisher(&server);
+    SrsSTCoroutine republish("republish", &republisher, _srs_context->get_id());
+    HttpStreamUtestRepublishPlayerSocket *io = new HttpStreamUtestRepublishPlayerSocket(&server, &republish, &republisher);
     if (true) {
         HttpStreamUtestPlayer player(&server, "/live/livestream.flv", io);
         player.play();
-        EXPECT_EQ(ERROR_STREAM_DISPOSING, srs_error_code(io->republish_err_)) << srs_error_desc(io->republish_err_);
-        EXPECT_EQ(1, io->nb_teardowns_);
+        EXPECT_FALSE(io->published_before_left_);
     }
 
     srs_usleep(150 * SRS_UTIME_MILLISECONDS);
-    EXPECT_TRUE(server.streams()->streamHandlers_.empty());
+    EXPECT_TRUE(republisher.done_);
+    EXPECT_TRUE(republisher.err_ == srs_success) << srs_error_desc(republisher.err_);
+    ASSERT_EQ(1, (int)server.streams()->streamHandlers_.size());
+    EXPECT_FALSE(server.streams()->streamHandlers_.begin()->second->disposing_);
 
-    // The encoder publishes again, and unpublishes: the teardown that is done is freed.
-    HELPER_EXPECT_SUCCESS(server.publish());
     server.unpublish();
     EXPECT_EQ(1, (int)server.streams()->destroyers_.size());
     EXPECT_TRUE(server.streams()->streamHandlers_.empty());

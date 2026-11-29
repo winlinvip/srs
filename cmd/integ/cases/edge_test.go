@@ -220,6 +220,21 @@ func edgePushCases(t *testing.T, origin, edge *server.Server) {
 		checkPlayed(c, &a.Report, "h264", "aac")
 	})
 
+	// PublisherReplacesHttpFlvPull publishes to the edge while an HTTP-FLV
+	// player of the edge plays the stream the edge pulls: the publisher is
+	// accepted and pushed to the origin, and an edge player gets its stream.
+	check.Case(t, "PublisherReplacesHttpFlvPull", check.Normal, func(c *check.C) {
+		stream := streamName(c)
+		httpFlvPlayer(c, edge, "live/"+stream+".flv", nil)
+		waitHook(c, origin, "on_play", stream)
+		startPublisher(c, rtmpURL(edge, "live/"+stream), media.Path(c, media.H264HighAAC), publishLead)
+		waitHook(c, origin, "on_publish", stream)
+
+		r := playUntil(c, rtmpURL(edge, "live/"+stream), playedUntil)
+		checkPlayed(c, r, "h264", "aac")
+		c.CheckEqual(len(origin.Hooks.Requests(mock.Match{Action: "on_unpublish", Stream: stream})), 0, "the origin's unpublishes of the edge push")
+	})
+
 	// PullAfterPublisherLeaves closes the edge's publisher while an edge
 	// player plays its stream: the edge pulls the stream from the origin
 	// again for the player, so the origin gets its on_play.

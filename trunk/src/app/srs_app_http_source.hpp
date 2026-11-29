@@ -25,6 +25,7 @@ class ISrsClock;
 class SrsMediaPacket;
 class SrsHttpConsumer;
 class ISrsStreamViewerHandler;
+class ISrsStreamPublishTokenManager;
 
 // The server implements it, to mount the HTTP stream when the HTTP source starts publishing.
 class ISrsHttpSourceHandler
@@ -132,6 +133,7 @@ class SrsHttpSourceManager : public ISrsHourGlassHandler, public ISrsHttpSourceM
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
     ISrsAppFactory *app_factory_;
+    ISrsStreamPublishTokenManager *stream_publish_tokens_;
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on

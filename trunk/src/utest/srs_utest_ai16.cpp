@@ -1577,11 +1577,10 @@ VOID TEST(SrsHttpStreamServerTest, HttpMountAndUnmount)
         // Verify the teardown was started
         EXPECT_EQ(1, (int)server->destroyers_.size());
 
-        // Test http_mount after unmount - should fail with ERROR_STREAM_DISPOSING
-        err = server->http_mount(mock_request.get());
-        EXPECT_TRUE(err != srs_success);
-        EXPECT_EQ(ERROR_STREAM_DISPOSING, srs_error_code(err));
-        srs_freep(err);
+        // Test http_mount after unmount - waits for the teardown, then mounts a new entry
+        HELPER_EXPECT_SUCCESS(server->http_mount(mock_request.get()));
+        EXPECT_EQ(1, (int)server->streamHandlers_.size());
+        EXPECT_FALSE(server->streamHandlers_[sid]->disposing_);
 
         // Server destructor will be called here when exiting scope
         // It waits for the teardown, which frees the stream entry
@@ -2414,7 +2413,7 @@ VOID TEST(SrsHttpStreamServerTest, UnmountNotHeldByOtherStreamViewer)
 
     // A stream unmounted while its HTTP-FLV viewer still ends its connection waits for that viewer,
     // but another stream unmounted after it, with no viewer, is torn down at once, so it can be
-    // published again, not refused as disposing until the first stream's viewer has gone.
+    // published again, not kept waiting until the first stream's viewer has gone.
     SrsUniquePtr<SrsHttpStreamServer> server(new SrsHttpStreamServer());
 
     SrsUniquePtr<MockRequest> watched_req(new MockRequest("test.vhost", "live", "watched"));
@@ -2433,10 +2432,6 @@ VOID TEST(SrsHttpStreamServerTest, UnmountNotHeldByOtherStreamViewer)
     EXPECT_EQ(1, (int)server->streamHandlers_.size());
     EXPECT_TRUE(watched->expired_);
     HELPER_EXPECT_SUCCESS(server->http_mount(other_req.get()));
-
-    err = server->http_mount(watched_req.get());
-    EXPECT_EQ(ERROR_STREAM_DISPOSING, srs_error_code(err));
-    srs_freep(err);
 
     // The viewer ends, so the watched stream is torn down at the next check.
     watched->alive_ = false;

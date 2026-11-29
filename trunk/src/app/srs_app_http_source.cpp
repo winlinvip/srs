@@ -12,6 +12,7 @@ using namespace std;
 #include <srs_app_config.hpp>
 #include <srs_app_factory.hpp>
 #include <srs_app_server.hpp>
+#include <srs_app_stream_token.hpp>
 #include <srs_kernel_error.hpp>
 #include <srs_kernel_log.hpp>
 #include <srs_kernel_packet.hpp>
@@ -354,6 +355,7 @@ SrsHttpSourceManager::SrsHttpSourceManager()
     viewer_handler_ = NULL;
 
     app_factory_ = _srs_app_factory;
+    stream_publish_tokens_ = _srs_stream_publish_tokens;
 }
 
 void SrsHttpSourceManager::assemble()
@@ -368,6 +370,7 @@ SrsHttpSourceManager::~SrsHttpSourceManager()
     viewer_handler_ = NULL;
 
     app_factory_ = NULL;
+    stream_publish_tokens_ = NULL;
 }
 
 srs_error_t SrsHttpSourceManager::initialize()
@@ -401,7 +404,9 @@ srs_error_t SrsHttpSourceManager::notify(int event, srs_utime_t interval, srs_ut
     for (it = pool_.begin(); it != pool_.end();) {
         SrsSharedPtr<SrsHttpSource> &source = it->second;
 
-        if (source->stream_is_dead()) {
+        bool is_stream_acquired = stream_publish_tokens_->is_acquired(it->first);
+
+        if (source->stream_is_dead() && !is_stream_acquired) {
             srs_trace("HTTP: cleanup die source, url=%s, total=%d", it->first.c_str(), (int)pool_.size());
             pool_.erase(it++);
         } else {

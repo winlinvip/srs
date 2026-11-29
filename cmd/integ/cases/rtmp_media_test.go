@@ -128,8 +128,8 @@ func rtmpLifecycle(t *testing.T) {
 
 	// RepublishNewConnection unpublishes by closing the publisher: a player
 	// gets no status and no media, stays connected, and plays the stream again
-	// when a new publisher comes, from its sequence headers. SRS refuses the new
-	// publisher while the old HTTP mount is torn down, so it tries again.
+	// when a new publisher comes, from its sequence headers. The new publisher
+	// waits while the old HTTP mount is torn down.
 	check.Case(t, "RepublishNewConnection", check.Normal, func(c *check.C) {
 		republishCase(c, func(c *check.C, pub *rtmp.Client) {
 			pub.Close()

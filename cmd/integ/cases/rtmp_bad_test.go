@@ -307,10 +307,8 @@ func rtmpBadInput(t *testing.T) {
 
 	// PublisherCloseMidMessage closes a publisher after part of a video
 	// message: SRS unpublishes the stream, removes it from the API, and the
-	// stream can be published again. SRS refuses the new publish as
-	// StreamDisposing until its HTTP mount is torn down, on a worker of its
-	// own that may not have run yet, so the publish is tried again as a
-	// client would (see republish).
+	// stream can be published again. The new publish waits until its HTTP
+	// mount is torn down, on a worker of its own.
 	check.Case(t, "PublisherCloseMidMessage", check.Normal, func(c *check.C) {
 		srs := server.Common(c)
 		stream := streamName(c)

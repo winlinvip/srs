@@ -492,8 +492,7 @@ srs_error_t SrsEdgeIngester::do_cycle()
 {
     srs_error_t err = srs_success;
 
-    // A publish the source refuses, such as while its HTTP stream of the last publisher is torn down, is tried again
-    // with the next pull.
+    // A publish the source refuses is tried again with the next pull.
     if (!published_) {
         if ((err = source_->on_publish_by(SrsStreamProtocolEdgePull)) != srs_success) {
             source_->on_unpublish();

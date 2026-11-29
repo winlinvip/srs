@@ -1137,6 +1137,10 @@ srs_error_t SrsHttpStreamServer::http_mount(ISrsRequest *r)
     std::string sid = r->get_stream_url();
     SrsLiveEntry *entry = NULL;
 
+    while (streamHandlers_.find(sid) != streamHandlers_.end() && streamHandlers_[sid]->disposing_) {
+        srs_usleep(100 * SRS_UTIME_MILLISECONDS);
+    }
+
     if (streamHandlers_.find(sid) == streamHandlers_.end()) {
         if (templateHandlers_.find(r->vhost_) == templateHandlers_.end()) {
             return err;
@@ -1187,10 +1191,6 @@ srs_error_t SrsHttpStreamServer::http_mount(ISrsRequest *r)
         srs_trace("http: mount flv stream for sid=%s, mount=%s", sid.c_str(), mount.c_str());
     } else {
         entry = streamHandlers_[sid];
-
-        if (entry->disposing_) {
-            return srs_error_new(ERROR_STREAM_DISPOSING, "stream is disposing");
-        }
 
         entry->stream_->update_auth(r);
         entry->cache_->update_auth(r);
@@ -1322,6 +1322,10 @@ srs_error_t SrsHttpStreamServer::dynamic_match(ISrsHttpMessage *request, ISrsHtt
             if (!config_->get_vhost_http_remux_enabled(r->vhost_)) {
                 return srs_error_new(ERROR_HTTP_DYNAMIC_MATCH, "stream disabled");
             }
+        }
+
+        if (s_entry->disposing_) {
+            return srs_error_new(ERROR_STREAM_DISPOSING, "stream is disposing");
         }
     }
 

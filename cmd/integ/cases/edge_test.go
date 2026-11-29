@@ -74,6 +74,22 @@ func TestEdge_Rtmp(t *testing.T) {
 		checkPlayed(c, &a.Report, "h264", "aac")
 	})
 
+	// HttpFlvPlayBeforePublish is PlayBeforePublish with an HTTP-FLV player
+	// of the edge: it starts the edge's pull as an RTMP player does. The
+	// edge guesses the player's FLV header from the first messages
+	// (GuessFromFirstMessages), so only the video is checked.
+	check.Case(t, "HttpFlvPlayBeforePublish", check.Normal, func(c *check.C) {
+		stream := streamName(c)
+		p := httpFlvPlayer(c, edge, "live/"+stream+".flv", nil)
+		waitHook(c, origin, "on_play", stream)
+		startPublisher(c, rtmpURL(origin, "live/"+stream), media.Path(c, media.H264HighAAC), 0)
+
+		var a flv.Analyzer
+		c.Must(readUntil(p, &a, report.Until{VideoHeader: true, Keyframes: 1, VideoFrames: 5}, 2*time.Second), "play")
+		checkVideo(c, &a.Report, "h264")
+		c.CheckEqual(a.Report.Video.LeadingFrames, 0, "video frames before the first keyframe")
+	})
+
 	edgePushCases(t, origin, edge)
 }
 
@@ -149,6 +165,18 @@ func edgePullCases(t *testing.T, origin, edge *server.Server) {
 		player.Close()
 		waitHook(c, origin, "on_stop", stream)
 	})
+
+	// HttpFlvLastPlayerStopsPull is LastPlayerStopsPull with an HTTP-FLV
+	// player of the edge.
+	check.Case(t, "HttpFlvLastPlayerStopsPull", check.Normal, func(c *check.C) {
+		stream := streamName(c)
+		publishRTMP(c, origin, stream, media.H264HighAAC)
+		p := httpFlvPlayer(c, edge, "live/"+stream+".flv", nil)
+		var a flv.Analyzer
+		c.Must(readUntil(p, &a, playedUntil, 2*time.Second), "play")
+		p.Close()
+		waitHook(c, origin, "on_stop", stream)
+	})
 }
 
 // edgePushCases adds the cases of a publish to an edge, which pushes the
@@ -166,12 +194,45 @@ func edgePushCases(t *testing.T, origin, edge *server.Server) {
 		checkPlayed(c, r, "h264", "aac")
 	})
 
-	// PublishPlayOnEdge publishes to the edge and plays from it: the edge
-	// pulls the stream back from the origin.
+	// PublishPlayOnEdge publishes to the edge and plays from it: the player
+	// gets the edge's own stream, which the edge does not pull back from the
+	// origin.
 	check.Case(t, "PublishPlayOnEdge", check.Normal, func(c *check.C) {
 		stream := streamName(c)
 		publishRTMP(c, edge, stream, media.H264HighAAC)
 		edgePlayed(c, edge, "live/"+stream)
+		c.CheckEqual(len(origin.Hooks.Requests(mock.Match{Action: "on_play", Stream: stream})), 0, "the origin's players of the stream")
+	})
+
+	// PublisherReplacesPull publishes to the edge while an edge player waits
+	// for the stream, which the edge pulls from the origin: the edge stops
+	// the pull, so the origin gets its on_stop, and the player gets the
+	// edge's own stream.
+	check.Case(t, "PublisherReplacesPull", check.Normal, func(c *check.C) {
+		stream := streamName(c)
+		player := playerOf(c, rtmpURL(edge, "live/"+stream))
+		waitHook(c, origin, "on_play", stream)
+		startPublisher(c, rtmpURL(edge, "live/"+stream), media.Path(c, media.H264HighAAC), publishLead)
+		waitHook(c, origin, "on_stop", stream)
+
+		var a flv.Analyzer
+		c.Must(readUntil(player, &a, playedUntil, 2*time.Second), "play")
+		checkPlayed(c, &a.Report, "h264", "aac")
+	})
+
+	// PullAfterPublisherLeaves closes the edge's publisher while an edge
+	// player plays its stream: the edge pulls the stream from the origin
+	// again for the player, so the origin gets its on_play.
+	check.Case(t, "PullAfterPublisherLeaves", check.Normal, func(c *check.C) {
+		stream := streamName(c)
+		pub, _, _ := publishRTMP(c, edge, stream, media.H264HighAAC)
+		player := playerOf(c, rtmpURL(edge, "live/"+stream))
+		var a flv.Analyzer
+		c.Must(readUntil(player, &a, playedUntil, 2*time.Second), "play")
+		c.CheckEqual(len(origin.Hooks.Requests(mock.Match{Action: "on_play", Stream: stream})), 0, "the origin's players while the edge publishes")
+
+		pub.Close()
+		waitHook(c, origin, "on_play", stream)
 	})
 
 	// PublishParamToOrigin publishes with a query: the origin's on_publish

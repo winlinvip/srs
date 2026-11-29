@@ -7,11 +7,15 @@
 #include <srs_app_stream_bridge.hpp>
 
 #include <srs_app_config.hpp>
+#include <srs_app_edge.hpp>
 #include <srs_app_factory.hpp>
+#include <srs_app_http_source.hpp>
 #include <srs_app_rtc_source.hpp>
 #include <srs_app_rtmp_source.hpp>
 #include <srs_app_srt_source.hpp>
 #include <srs_core_autofree.hpp>
+#include <srs_kernel_error.hpp>
+#include <srs_kernel_log.hpp>
 #include <srs_kernel_rtc_rtp.hpp>
 #include <srs_protocol_format.hpp>
 #include <srs_protocol_rtmp_stack.hpp>
@@ -21,6 +25,57 @@
 #include <srs_app_rtc_source.hpp>
 
 using namespace std;
+
+SrsBridgeSwitches::SrsBridgeSwitches()
+{
+    rtmp_to_rtc_ = false;
+    rtmp_to_rtsp_ = false;
+    srt_to_rtmp_ = false;
+    srt_to_rtc_ = false;
+    rtc_to_rtmp_ = false;
+    rtmp_to_http_ = false;
+    rtmp_to_origin_ = false;
+    rtmp_to_hub_ = false;
+}
+
+SrsBridgeSwitches::~SrsBridgeSwitches()
+{
+}
+
+void SrsBridgeSwitches::initialize(ISrsAppConfig *config, SrsStreamProtocol publisher, std::string vhost)
+{
+    bool edge = config->get_vhost_is_edge(vhost);
+    bool rtc = config->get_rtc_server_enabled() && config->get_rtc_enabled(vhost);
+
+    bool rtmp_publisher = publisher == SrsStreamProtocolRtmp;
+    bool srt_publisher = publisher == SrsStreamProtocolSrt;
+    bool rtc_publisher = publisher == SrsStreamProtocolRtc;
+
+    rtmp_to_rtc_ = rtmp_publisher && rtc && config->get_rtc_from_rtmp(vhost);
+#ifdef SRS_RTSP
+    rtmp_to_rtsp_ = rtmp_publisher && config->get_rtsp_server_enabled() && config->get_rtsp_enabled(vhost) && config->get_rtsp_from_rtmp(vhost);
+#endif
+    srt_to_rtmp_ = srt_publisher && config->get_srt_to_rtmp(vhost);
+    srt_to_rtc_ = srt_publisher && rtc && config->get_rtc_from_rtmp(vhost);
+    rtc_to_rtmp_ = rtc_publisher && config->get_rtc_to_rtmp(vhost);
+
+    if (edge && (rtmp_to_rtc_ || rtmp_to_rtsp_ || srt_to_rtmp_ || srt_to_rtc_ || rtc_to_rtmp_)) {
+        rtmp_to_rtc_ = rtmp_to_rtsp_ = srt_to_rtmp_ = srt_to_rtc_ = rtc_to_rtmp_ = false;
+        srs_warn("disable bridges for edge vhost=%s", vhost.c_str());
+    }
+
+    rtmp_to_http_ = config->get_vhost_http_remux_enabled(vhost);
+    rtmp_to_origin_ = rtmp_publisher && edge;
+    rtmp_to_hub_ = !edge;
+}
+
+ISrsStreamViewerHandler::ISrsStreamViewerHandler()
+{
+}
+
+ISrsStreamViewerHandler::~ISrsStreamViewerHandler()
+{
+}
 
 ISrsFrameTarget::ISrsFrameTarget()
 {
@@ -64,6 +119,9 @@ SrsRtmpBridge::SrsRtmpBridge(ISrsAppFactory *factory)
     rtsp_target_ = NULL;
 #endif
     rtc_target_ = NULL;
+    http_target_ = NULL;
+    origin_target_ = NULL;
+    hub_target_ = NULL;
 
     app_factory_ = factory;
 }
@@ -78,6 +136,9 @@ SrsRtmpBridge::~SrsRtmpBridge()
     rtsp_target_ = NULL;
 #endif
     rtc_target_ = NULL;
+    http_target_ = NULL;
+    srs_freep(origin_target_);
+    hub_target_ = NULL;
 
     app_factory_ = NULL;
 }
@@ -94,6 +155,18 @@ bool SrsRtmpBridge::empty()
     }
 #endif
 
+    if (http_target_.get()) {
+        return false;
+    }
+
+    if (origin_target_) {
+        return false;
+    }
+
+    if (hub_target_.get()) {
+        return false;
+    }
+
     return true;
 }
 
@@ -109,9 +182,29 @@ void SrsRtmpBridge::enable_rtmp2rtsp(SrsSharedPtr<SrsRtspSource> rtsp_source)
 }
 #endif
 
+void SrsRtmpBridge::enable_rtmp2http(SrsSharedPtr<SrsHttpSource> http_source)
+{
+    http_target_ = http_source;
+}
+
+void SrsRtmpBridge::enable_rtmp2origin(ISrsPublishEdge *origin)
+{
+    srs_freep(origin_target_);
+    origin_target_ = origin;
+}
+
+void SrsRtmpBridge::enable_rtmp2hub(SrsSharedPtr<ISrsOriginHub> hub)
+{
+    hub_target_ = hub;
+}
+
 srs_error_t SrsRtmpBridge::initialize(ISrsRequest *r)
 {
     srs_error_t err = srs_success;
+
+    if (origin_target_ && (err = origin_target_->initialize(r)) != srs_success) {
+        return srs_error_wrap(err, "origin target initialize");
+    }
 
 #ifdef SRS_FFMPEG_FIT
     if (rtc_target_.get()) {
@@ -140,6 +233,22 @@ srs_error_t SrsRtmpBridge::initialize(ISrsRequest *r)
 srs_error_t SrsRtmpBridge::on_publish()
 {
     srs_error_t err = srs_success;
+
+    if (hub_target_.get() && (err = hub_target_->on_publish()) != srs_success) {
+        return srs_error_wrap(err, "hub target publish");
+    }
+
+    if (origin_target_ && http_target_.get()) {
+        http_target_->on_edge_publish();
+    }
+
+    if (origin_target_ && (err = origin_target_->on_client_publish()) != srs_success) {
+        return srs_error_wrap(err, "origin target publish");
+    }
+
+    if (http_target_.get() && (err = http_target_->on_publish()) != srs_success) {
+        return srs_error_wrap(err, "http target publish");
+    }
 
     // TODO: FIXME: Should sync with bridge?
     if (rtc_target_.get()) {
@@ -172,6 +281,22 @@ srs_error_t SrsRtmpBridge::on_publish()
 
 void SrsRtmpBridge::on_unpublish()
 {
+    if (hub_target_.get()) {
+        hub_target_->on_unpublish();
+    }
+
+    if (origin_target_) {
+        origin_target_->on_proxy_unpublish();
+    }
+
+    if (http_target_.get()) {
+        http_target_->on_unpublish();
+        if (origin_target_) {
+            http_target_->on_edge_unpublish();
+        }
+        http_target_ = NULL;
+    }
+
     if (rtc_target_.get()) {
 #ifdef SRS_FFMPEG_FIT
         rtp_builder_->on_unpublish();
@@ -186,7 +311,7 @@ void SrsRtmpBridge::on_unpublish()
     }
 #endif
 
-    // The RTMP live source frees this bridge right after on_unpublish(), so the components are not freed here.
+    // The RTMP source frees this bridge right after on_unpublish(), so the components are not freed here.
 }
 
 srs_error_t SrsRtmpBridge::on_frame(SrsMediaPacket *frame)
@@ -208,6 +333,103 @@ srs_error_t SrsRtmpBridge::on_frame(SrsMediaPacket *frame)
     return err;
 }
 
+srs_error_t SrsRtmpBridge::on_meta_data(SrsMediaPacket *shared_metadata, bool drop_for_reduce)
+{
+    srs_error_t err = srs_success;
+
+    if (origin_target_ && (err = origin_target_->on_proxy_publish(shared_metadata)) != srs_success) {
+        return srs_error_wrap(err, "origin target metadata");
+    }
+
+    if (http_target_.get() && (err = http_target_->on_meta_data(shared_metadata, drop_for_reduce)) != srs_success) {
+        return srs_error_wrap(err, "http target metadata");
+    }
+
+    if (hub_target_.get() && (err = hub_target_->on_meta_data(shared_metadata)) != srs_success) {
+        return srs_error_wrap(err, "hub target metadata");
+    }
+
+    return err;
+}
+
+srs_error_t SrsRtmpBridge::on_audio(SrsMediaPacket *shared_audio, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce)
+{
+    srs_error_t err = srs_success;
+
+    if (hub_target_.get() && (err = hub_target_->on_audio(shared_audio, format)) != srs_success) {
+        return srs_error_wrap(err, "hub target audio");
+    }
+
+    if ((err = on_frame(shared_audio)) != srs_success) {
+        return srs_error_wrap(err, "frame");
+    }
+
+    if (origin_target_ && (err = origin_target_->on_proxy_publish(shared_audio)) != srs_success) {
+        return srs_error_wrap(err, "origin target audio");
+    }
+
+    if (http_target_.get() && (err = http_target_->on_audio(shared_audio, is_sequence_header, drop_for_reduce)) != srs_success) {
+        return srs_error_wrap(err, "http target audio");
+    }
+
+    return err;
+}
+
+srs_error_t SrsRtmpBridge::on_video(SrsMediaPacket *shared_video, SrsRtmpFormat *format, bool is_sequence_header, bool drop_for_reduce)
+{
+    srs_error_t err = srs_success;
+
+    if (hub_target_.get() && (err = hub_target_->on_video(shared_video, format, is_sequence_header)) != srs_success) {
+        return srs_error_wrap(err, "hub target video");
+    }
+
+    if ((err = on_frame(shared_video)) != srs_success) {
+        return srs_error_wrap(err, "frame");
+    }
+
+    if (origin_target_ && (err = origin_target_->on_proxy_publish(shared_video)) != srs_success) {
+        return srs_error_wrap(err, "origin target video");
+    }
+
+    if (http_target_.get() && (err = http_target_->on_video(shared_video, is_sequence_header, drop_for_reduce)) != srs_success) {
+        return srs_error_wrap(err, "http target video");
+    }
+
+    return err;
+}
+
+void SrsRtmpBridge::set_cache(bool enabled)
+{
+    if (http_target_.get()) {
+        http_target_->set_cache(enabled);
+    }
+}
+
+void SrsRtmpBridge::set_gop_cache_max_frames(int v)
+{
+    if (http_target_.get()) {
+        http_target_->set_gop_cache_max_frames(v);
+    }
+}
+
+bool SrsRtmpBridge::has_players()
+{
+    if (http_target_.get() && http_target_->has_players()) {
+        return true;
+    }
+
+    if (rtc_target_.get() && rtc_target_->has_players()) {
+        return true;
+    }
+
+#ifdef SRS_RTSP
+    if (rtsp_target_.get() && rtsp_target_->has_players()) {
+        return true;
+    }
+#endif
+
+    return false;
+}
 ISrsSrtBridge::ISrsSrtBridge()
 {
 }
@@ -252,7 +474,7 @@ bool SrsSrtBridge::empty()
     return !rtmp_target_.get() && !rtc_target_.get();
 }
 
-void SrsSrtBridge::enable_srt2rtmp(SrsSharedPtr<SrsLiveSource> rtmp_source)
+void SrsSrtBridge::enable_srt2rtmp(SrsSharedPtr<SrsRtmpSource> rtmp_source)
 {
     rtmp_target_ = rtmp_source;
 }
@@ -294,7 +516,7 @@ srs_error_t SrsSrtBridge::on_publish()
 
     // TODO: FIXME: Should sync with bridge?
     if (rtmp_target_.get()) {
-        if ((err = rtmp_target_->on_publish()) != srs_success) {
+        if ((err = rtmp_target_->on_publish_by(SrsStreamProtocolSrt)) != srs_success) {
             return srs_error_wrap(err, "rtmp target publish");
         }
     }
@@ -390,7 +612,7 @@ SrsRtcBridge::~SrsRtcBridge()
     app_factory_ = NULL;
 }
 
-void SrsRtcBridge::enable_rtc2rtmp(SrsSharedPtr<SrsLiveSource> rtmp_target)
+void SrsRtcBridge::enable_rtc2rtmp(SrsSharedPtr<SrsRtmpSource> rtmp_target)
 {
     rtmp_target_ = rtmp_target;
 }
@@ -435,7 +657,7 @@ srs_error_t SrsRtcBridge::on_publish()
     srs_error_t err = srs_success;
 
     srs_assert(rtmp_target_.get());
-    if ((err = rtmp_target_->on_publish()) != srs_success) {
+    if ((err = rtmp_target_->on_publish_by(SrsStreamProtocolRtc)) != srs_success) {
         return srs_error_wrap(err, "rtmp target publish");
     }
 

@@ -107,14 +107,15 @@ Server core:
 
 RTMP:
 - `app_rtmp_conn` — RTMP client connection lifecycle (publish, play)
-- `app_rtmp_source` — RTMP live source: manages consumers, GOP cache, hub
+- `app_rtmp_source` — RTMP source (`SrsRtmpSource`): RTMP consumers, GOP and metadata cache, edge; installs its outgoing bridges on publish and feeds the HTTP source; the origin hubs (`SrsOriginHub`, `SrsOriginHubManager`)
 
 HTTP:
 - `app_http_api` — HTTP API endpoints (/api/v1/...)
 - `app_http_conn` — HTTP connection handler (routes to static/stream/api)
 - `app_http_hooks` — HTTP callback hooks (on_connect, on_publish, etc.)
 - `app_http_static` — HTTP static file serving
-- `app_http_stream` — HTTP live streaming (FLV, TS, AAC, MP3 over HTTP)
+- `app_http_source` — HTTP source (`SrsHttpSource`, `SrsHttpConsumer`, `SrsHttpSourceManager`): the players of HTTP-FLV, TS, AAC and MP3, with their own GOP and metadata cache; mounts the HTTP stream while it publishes
+- `app_http_stream` — HTTP live streaming (FLV, TS, AAC, MP3 over HTTP): the mount table, the per-player muxers, and the AAC/MP3 fast cache, all reading the HTTP source
 - `app_http_client` — HTTP client utilities
 
 WebRTC:
@@ -148,9 +149,9 @@ DVR:
 - `app_dvr` — DVR recording (FLV/MP4 to disk)
 
 Edge/Forward/Bridge:
-- `app_edge` — Edge mode: pull/push from origin
+- `app_edge` — Edge mode: `SrsEdgePuller` pulls a stream from the origin for its players of every protocol; `SrsPublishEdge` pushes an edge publisher's stream to the origin as a target of the RTMP source's bridge
 - `app_forward` — Forward: push stream to another RTMP server; restarts from live at a keyframe after each connect or queue overflow, and reports its state to `app_statistic`
-- `app_stream_bridge` — Bridge between sources (RTMP↔RTC↔SRT)
+- `app_stream_bridge` — Bridges between sources (RTMP↔RTC↔SRT, RTMP→RTSP) and their switches `SrsBridgeSwitches`
 
 Ingest/Transcode:
 - `app_ingest` — Ingest: pull external streams through an external FFmpeg-compatible binary
@@ -171,6 +172,17 @@ Utilities:
 - `app_mpegts_udp` — MPEG-TS over UDP ingest
 - `app_stream_token` — Stream publish token management
 - `app_circuit_breaker` — Circuit breaker for overload protection
+
+**Sources and bridges**
+
+A stream has one source per protocol: its players read from it and its publisher writes to it. Bridges convert between sources; sources never call each other.
+
+- **Sources** — `SrsRtmpSource`, `SrsHttpSource`, `SrsRtcSource`, `SrsSrtSource`, `SrsRtspSource`, each in its `app_*_source` file with a manager.
+- **Bridges** — in `app_stream_bridge`: `SrsSrtBridge` and `SrsRtcBridge` feed the RTMP source; `SrsRtmpBridge` feeds WebRTC, RTSP, HTTP and the origin hub from the RTMP source.
+- **Switches** — `SrsBridgeSwitches` says which bridges a publisher's stream goes through, from the vhost config; an edge runs only the HTTP one and, for an RTMP publisher, the one to the origin.
+- **Players** — a player reads only its own protocol's source. The RTMP source asks its bridge whether the sources it feeds have players, such as for `publish.kickoff_for_idle`.
+- **Edge** — the sources know nothing of the edge. The RTMP and HTTP sources know only `ISrsStreamViewerHandler`; the server hands their managers one `SrsEdgePuller`, whose `SrsPlayEdge` per stream publishes the pulled stream to the RTMP source while it has players, on an edge vhost only. An edge publisher publishes the RTMP source, whose bridge pushes it to the origin; it replaces the pull while it publishes, which `SrsEdgePuller` learns by `on_local_publish`.
+- **Origin hub** — HLS, DVR, DASH, forward and transcode hang on the origin hub of the stream, which `SrsOriginHubManager` keeps per stream and the RTMP source's bridge feeds on an origin. A republish gets the same hub, which outlives the RTMP source by its cleanup delay.
 
 **File naming convention:** All C++ source files use `srs_{module}_{topic}.cpp/.hpp` — e.g. `srs_app_rtmp_conn.cpp`, `srs_protocol_amf0.hpp`, `srs_kernel_flv.cpp`.
 

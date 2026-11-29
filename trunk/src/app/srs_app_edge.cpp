@@ -400,6 +400,7 @@ ISrsEdgeIngester::~ISrsEdgeIngester()
 SrsEdgeIngester::SrsEdgeIngester()
 {
     source_ = NULL;
+    published_ = false;
     edge_ = NULL;
     req_ = NULL;
 
@@ -423,9 +424,7 @@ SrsEdgeIngester::~SrsEdgeIngester()
     app_factory_ = NULL;
 }
 
-// Called after fetch_or_create adds the source to the pool (PR 4449). It must not switch
-// coroutines, which let other coroutines create duplicate sources for the same stream.
-srs_error_t SrsEdgeIngester::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayEdge *e, ISrsRequest *r)
+srs_error_t SrsEdgeIngester::initialize(SrsSharedPtr<SrsRtmpSource> s, ISrsPlayEdge *e, ISrsRequest *r)
 {
     source_ = s.get();
 
@@ -438,10 +437,6 @@ srs_error_t SrsEdgeIngester::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayE
 srs_error_t SrsEdgeIngester::start()
 {
     srs_error_t err = srs_success;
-
-    if ((err = source_->on_publish()) != srs_success) {
-        return srs_error_wrap(err, "notify source");
-    }
 
     srs_freep(trd_);
     // An empty cid, so the coroutine takes a new one when it starts.
@@ -459,7 +454,8 @@ void SrsEdgeIngester::stop()
     trd_->stop();
     upstream_->close();
 
-    if (source_) {
+    if (published_) {
+        published_ = false;
         source_->on_unpublish();
     }
 }
@@ -495,6 +491,16 @@ srs_error_t SrsEdgeIngester::cycle()
 srs_error_t SrsEdgeIngester::do_cycle()
 {
     srs_error_t err = srs_success;
+
+    // A publish the source refuses, such as while its HTTP stream of the last publisher is torn down, is tried again
+    // with the next pull.
+    if (!published_) {
+        if ((err = source_->on_publish_by(SrsStreamProtocolEdgePull)) != srs_success) {
+            source_->on_unpublish();
+            return srs_error_wrap(err, "notify source");
+        }
+        published_ = true;
+    }
 
     std::string redirect;
     while (true) {
@@ -689,7 +695,6 @@ SrsEdgeForwarder::SrsEdgeForwarder()
     edge_ = NULL;
     req_ = NULL;
     send_error_code_ = ERROR_SUCCESS;
-    source_ = NULL;
 
     sdk_ = NULL;
     lb_ = new SrsLbRoundRobin();
@@ -717,12 +722,8 @@ void SrsEdgeForwarder::set_queue_size(srs_utime_t queue_size)
     return queue_->set_queue_size(queue_size);
 }
 
-// Called after fetch_or_create adds the source to the pool (PR 4449). It must not switch
-// coroutines, which let other coroutines create duplicate sources for the same stream.
-srs_error_t SrsEdgeForwarder::initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r)
+srs_error_t SrsEdgeForwarder::initialize(ISrsPublishEdge *e, ISrsRequest *r)
 {
-    source_ = s.get();
-
     edge_ = e;
     req_ = r;
 
@@ -890,7 +891,7 @@ srs_error_t SrsEdgeForwarder::do_cycle()
     return err;
 }
 
-srs_error_t SrsEdgeForwarder::proxy(SrsRtmpCommonMessage *msg)
+srs_error_t SrsEdgeForwarder::proxy(SrsMediaPacket *msg)
 {
     srs_error_t err = srs_success;
 
@@ -898,16 +899,10 @@ srs_error_t SrsEdgeForwarder::proxy(SrsRtmpCommonMessage *msg)
         return srs_error_new(send_error_code_, "edge forwarder");
     }
 
-    if (msg->size() <= 0 || msg->header_.is_set_chunk_size() || msg->header_.is_window_ackledgement_size() || msg->header_.is_ackledgement()) {
-        return err;
-    }
-
     // The source frees msg, so queue a copy.
-    SrsMediaPacket copy;
-    msg->to_msg(&copy);
-
-    copy.stream_id_ = sdk_->sid();
-    if ((err = queue_->enqueue(copy.copy())) != srs_success) {
+    SrsMediaPacket *copy = msg->copy();
+    copy->stream_id_ = sdk_->sid();
+    if ((err = queue_->enqueue(copy)) != srs_success) {
         return srs_error_wrap(err, "enqueue message");
     }
 
@@ -926,53 +921,118 @@ SrsPlayEdge::SrsPlayEdge()
 {
     state_ = SrsEdgeStateInit;
     ingester_ = new SrsEdgeIngester();
+    nb_clients_ = 0;
+    local_publisher_ = false;
+    req_ = NULL;
 }
 
 SrsPlayEdge::~SrsPlayEdge()
 {
     srs_freep(ingester_);
+    srs_freep(req_);
 }
 
-// Called after fetch_or_create adds the source to the pool (PR 4449). It must not switch
-// coroutines, which let other coroutines create duplicate sources for the same stream.
-srs_error_t SrsPlayEdge::initialize(SrsSharedPtr<SrsLiveSource> source, ISrsRequest *req)
+srs_error_t SrsPlayEdge::initialize(SrsSharedPtr<SrsRtmpSource> source, ISrsRequest *req)
 {
     srs_error_t err = srs_success;
 
-    if ((err = ingester_->initialize(source, this, req)) != srs_success) {
+    source_ = source;
+    srs_freep(req_);
+    req_ = req->copy();
+
+    if ((err = ingester_->initialize(source_, this, req_)) != srs_success) {
         return srs_error_wrap(err, "ingester(pull)");
     }
 
     return err;
 }
 
+void SrsPlayEdge::update_auth(ISrsRequest *req)
+{
+    req_->update_auth(req);
+}
+
 srs_error_t SrsPlayEdge::on_client_play()
 {
     srs_error_t err = srs_success;
 
-    if (state_ == SrsEdgeStateInit) {
+    if (state_ == SrsEdgeStateInit && !local_publisher_) {
         state_ = SrsEdgeStatePlay;
         err = ingester_->start();
     } else if (state_ == SrsEdgeStateIngestStopping) {
         return srs_error_new(ERROR_RTMP_EDGE_PLAY_STATE, "state is stopping");
     }
 
+    if (err == srs_success) {
+        nb_clients_++;
+    }
+
     return err;
 }
 
-void SrsPlayEdge::on_all_client_stop()
+void SrsPlayEdge::on_client_stop()
 {
-    if (state_ == SrsEdgeStatePlay || state_ == SrsEdgeStateIngestConnected) {
-        SrsEdgeState pstate = state_;
-        state_ = SrsEdgeStateIngestStopping;
-
-        ingester_->stop();
-
-        state_ = SrsEdgeStateInit;
-        srs_trace("edge change from %d to %d then %d (init).", pstate, SrsEdgeStateIngestStopping, state_);
-
+    nb_clients_--;
+    if (nb_clients_ > 0) {
         return;
     }
+
+    stop_pull();
+}
+
+bool SrsPlayEdge::has_clients()
+{
+    return nb_clients_ > 0;
+}
+
+srs_error_t SrsPlayEdge::on_local_publish()
+{
+    if (state_ == SrsEdgeStateIngestStopping) {
+        return srs_error_new(ERROR_RTMP_EDGE_PLAY_STATE, "state is stopping");
+    }
+
+    local_publisher_ = true;
+    stop_pull();
+
+    return srs_success;
+}
+
+srs_error_t SrsPlayEdge::on_local_unpublish()
+{
+    srs_error_t err = srs_success;
+
+    local_publisher_ = false;
+    if (nb_clients_ <= 0 || state_ != SrsEdgeStateInit) {
+        return err;
+    }
+
+    state_ = SrsEdgeStatePlay;
+    if ((err = ingester_->start()) != srs_success) {
+        state_ = SrsEdgeStateInit;
+        return srs_error_wrap(err, "ingester(pull)");
+    }
+
+    return err;
+}
+
+bool SrsPlayEdge::has_local_publisher()
+{
+    return local_publisher_;
+}
+
+void SrsPlayEdge::stop_pull()
+{
+    if (state_ != SrsEdgeStatePlay && state_ != SrsEdgeStateIngestConnected) {
+        return;
+    }
+
+    SrsEdgeState pstate = state_;
+    state_ = SrsEdgeStateIngestStopping;
+
+    ingester_->stop();
+
+    state_ = SrsEdgeStateInit;
+    srs_trace("edge change from %d to %d then %d (init).", pstate, SrsEdgeStateIngestStopping, state_);
 }
 
 srs_error_t SrsPlayEdge::on_ingest_play()
@@ -993,6 +1053,164 @@ srs_error_t SrsPlayEdge::on_ingest_play()
     return err;
 }
 
+SrsEdgePuller::SrsEdgePuller()
+{
+    config_ = _srs_config;
+    rtmp_sources_ = _srs_rtmp_sources;
+    app_factory_ = _srs_app_factory;
+}
+
+SrsEdgePuller::~SrsEdgePuller()
+{
+    std::map<std::string, SrsPlayEdge *>::iterator it;
+    for (it = edges_.begin(); it != edges_.end(); ++it) {
+        SrsPlayEdge *edge = it->second;
+        srs_freep(edge);
+    }
+    edges_.clear();
+
+    config_ = NULL;
+    rtmp_sources_ = NULL;
+    app_factory_ = NULL;
+}
+
+srs_error_t SrsEdgePuller::on_viewer_start(ISrsRequest *r)
+{
+    srs_error_t err = srs_success;
+
+    if (!config_->get_vhost_is_edge(r->vhost_)) {
+        return err;
+    }
+
+    SrsPlayEdge *edge = NULL;
+    bool created = false;
+    if ((err = fetch_or_create(r, edge, created)) != srs_success) {
+        return srs_error_wrap(err, "play edge");
+    }
+
+    if ((err = edge->on_client_play()) != srs_success) {
+        if (created && !edge->has_clients()) {
+            drop(r->get_stream_url(), edge);
+        }
+        return srs_error_wrap(err, "play edge");
+    }
+
+    return err;
+}
+
+void SrsEdgePuller::on_viewer_stop(ISrsRequest *r)
+{
+    if (!config_->get_vhost_is_edge(r->vhost_)) {
+        return;
+    }
+
+    std::string url = r->get_stream_url();
+    std::map<std::string, SrsPlayEdge *>::iterator it = edges_.find(url);
+    if (it == edges_.end()) {
+        return;
+    }
+
+    SrsPlayEdge *edge = it->second;
+    edge->on_client_stop();
+
+    if (!edge->has_clients() && !edge->has_local_publisher()) {
+        drop(url, edge);
+    }
+}
+
+srs_error_t SrsEdgePuller::on_local_publish(ISrsRequest *r)
+{
+    srs_error_t err = srs_success;
+
+    if (!config_->get_vhost_is_edge(r->vhost_)) {
+        return err;
+    }
+
+    SrsPlayEdge *edge = NULL;
+    bool created = false;
+    if ((err = fetch_or_create(r, edge, created)) != srs_success) {
+        return srs_error_wrap(err, "play edge");
+    }
+
+    if ((err = edge->on_local_publish()) != srs_success) {
+        if (created) {
+            drop(r->get_stream_url(), edge);
+        }
+        return srs_error_wrap(err, "play edge");
+    }
+
+    return err;
+}
+
+void SrsEdgePuller::on_local_unpublish(ISrsRequest *r)
+{
+    if (!config_->get_vhost_is_edge(r->vhost_)) {
+        return;
+    }
+
+    std::string url = r->get_stream_url();
+    std::map<std::string, SrsPlayEdge *>::iterator it = edges_.find(url);
+    if (it == edges_.end()) {
+        return;
+    }
+
+    SrsPlayEdge *edge = it->second;
+    srs_error_t err = edge->on_local_unpublish();
+    if (err != srs_success) {
+        srs_warn("edge pull %s not restarted, %s", url.c_str(), srs_error_desc(err).c_str());
+        srs_freep(err);
+    }
+
+    if (!edge->has_clients()) {
+        drop(url, edge);
+    }
+}
+
+srs_error_t SrsEdgePuller::fetch_or_create(ISrsRequest *r, SrsPlayEdge *&pedge, bool &created)
+{
+    srs_error_t err = srs_success;
+
+    std::string url = r->get_stream_url();
+    std::map<std::string, SrsPlayEdge *>::iterator it = edges_.find(url);
+    if (it != edges_.end()) {
+        pedge = it->second;
+        pedge->update_auth(r);
+        return err;
+    }
+
+    // An RTMP player passes the request of its source, which a fetch_or_create would update with itself.
+    SrsSharedPtr<SrsRtmpSource> source = rtmp_sources_->fetch(r);
+    if (!source.get() && (err = rtmp_sources_->fetch_or_create(r, source)) != srs_success) {
+        return srs_error_wrap(err, "rtmp source");
+    }
+
+    // The pull publishes to the RTMP source, which caches the GOP as the vhost says, as for an RTMP player.
+    source->set_cache(config_->get_gop_cache(r->vhost_));
+    source->set_gop_cache_max_frames(config_->get_gop_cache_max_frames(r->vhost_));
+
+    SrsPlayEdge *edge = app_factory_->create_play_edge();
+    if ((err = edge->initialize(source, r)) != srs_success) {
+        srs_freep(edge);
+        return srs_error_wrap(err, "play edge");
+    }
+
+    edges_[url] = edge;
+    pedge = edge;
+    created = true;
+
+    return err;
+}
+
+void SrsEdgePuller::drop(std::string url, SrsPlayEdge *edge)
+{
+    // Stopping a pull waits for its coroutine, while the players of other streams may change the map.
+    std::map<std::string, SrsPlayEdge *>::iterator it = edges_.find(url);
+    if (it != edges_.end() && it->second == edge) {
+        edges_.erase(it);
+    }
+    srs_freep(edge);
+}
+
 ISrsPublishEdge::ISrsPublishEdge()
 {
 }
@@ -1005,11 +1223,13 @@ SrsPublishEdge::SrsPublishEdge()
 {
     state_ = SrsEdgeStateInit;
     forwarder_ = new SrsEdgeForwarder();
+    req_ = NULL;
 }
 
 SrsPublishEdge::~SrsPublishEdge()
 {
     srs_freep(forwarder_);
+    srs_freep(req_);
 }
 
 void SrsPublishEdge::set_queue_size(srs_utime_t queue_size)
@@ -1017,22 +1237,18 @@ void SrsPublishEdge::set_queue_size(srs_utime_t queue_size)
     return forwarder_->set_queue_size(queue_size);
 }
 
-// Called after fetch_or_create adds the source to the pool (PR 4449). It must not switch
-// coroutines, which let other coroutines create duplicate sources for the same stream.
-srs_error_t SrsPublishEdge::initialize(SrsSharedPtr<SrsLiveSource> source, ISrsRequest *req)
+srs_error_t SrsPublishEdge::initialize(ISrsRequest *req)
 {
     srs_error_t err = srs_success;
 
-    if ((err = forwarder_->initialize(source, this, req)) != srs_success) {
+    srs_freep(req_);
+    req_ = req->copy();
+
+    if ((err = forwarder_->initialize(this, req_)) != srs_success) {
         return srs_error_wrap(err, "forwarder(push)");
     }
 
     return err;
-}
-
-bool SrsPublishEdge::can_publish()
-{
-    return state_ != SrsEdgeStatePublish;
 }
 
 srs_error_t SrsPublishEdge::on_client_publish()
@@ -1062,7 +1278,7 @@ srs_error_t SrsPublishEdge::on_client_publish()
     return err;
 }
 
-srs_error_t SrsPublishEdge::on_proxy_publish(SrsRtmpCommonMessage *msg)
+srs_error_t SrsPublishEdge::on_proxy_publish(SrsMediaPacket *msg)
 {
     return forwarder_->proxy(msg);
 }

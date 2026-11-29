@@ -4141,9 +4141,9 @@ VOID TEST(AppEdgeTest, OriginFrameSourceRefuses_PullEndsWithSourceError)
     }
 }
 
-// A publisher on the edge sends its chunk size, window size and acknowledgements, which belong to its own connection
-// to the edge: the forwarder pushes only the media to the origin, and logs the push's kbps with the messages it sent.
-VOID TEST(AppEdgeTest, PublisherControlMessages_OnlyMediaPushedToOrigin)
+// The forwarder pushes the media the RTMP source gave it to the origin, and logs the push's kbps with the messages it
+// sent.
+VOID TEST(AppEdgeTest, EdgePush_LogsKbpsWithMessagesSent)
 {
     srs_error_t err;
 
@@ -4154,11 +4154,8 @@ VOID TEST(AppEdgeTest, PublisherControlMessages_OnlyMediaPushedToOrigin)
     srs_freep(forwarder->trd_);
     forwarder->trd_ = new MockCoroutineForForwarder(1);
 
-    int types[] = {RTMP_MSG_SetChunkSize, RTMP_MSG_WindowAcknowledgementSize, RTMP_MSG_Acknowledgement, RTMP_MSG_VideoMessage};
-    for (int i = 0; i < 4; i++) {
-        SrsUniquePtr<SrsRtmpCommonMessage> msg(mock_edge_message(types[i], 4, 0x17));
-        HELPER_EXPECT_SUCCESS(forwarder->proxy(msg.get()));
-    }
+    SrsUniquePtr<SrsMediaPacket> msg(mock_edge_packet(RTMP_MSG_VideoMessage, 4, 0x17));
+    HELPER_EXPECT_SUCCESS(forwarder->proxy(msg.get()));
 
     err = forwarder->do_cycle();
     EXPECT_EQ(ERROR_THREAD_DUMMY, srs_error_code(err));
@@ -4196,7 +4193,6 @@ VOID TEST(AppEdgeTest, EdgePublishRefused_NextPublishTriesAgain)
     EXPECT_EQ(ERROR_SOCKET_CONNECT, srs_error_code(err));
     srs_freep(err);
     EXPECT_EQ(SrsEdgeStateInit, edge->state_);
-    EXPECT_TRUE(edge->can_publish());
 
     // The server cannot make the push coroutine.
     factory->down_.clear();
@@ -4205,13 +4201,11 @@ VOID TEST(AppEdgeTest, EdgePublishRefused_NextPublishTriesAgain)
     EXPECT_EQ(ERROR_ST_CREATE_CYCLE_THREAD, srs_error_code(err));
     srs_freep(err);
     EXPECT_EQ(SrsEdgeStateInit, edge->state_);
-    EXPECT_TRUE(edge->can_publish());
 
     // The origin is up again.
     srs_freep(factory->coroutine_start_error_);
     HELPER_EXPECT_SUCCESS(edge->on_client_publish());
     EXPECT_EQ(SrsEdgeStatePublish, edge->state_);
-    EXPECT_FALSE(edge->can_publish());
 
     edge->on_proxy_unpublish();
     EXPECT_EQ(SrsEdgeStateInit, edge->state_);
@@ -4265,7 +4259,7 @@ VOID TEST(AppEdgeTest, PlayerArrivesWhileEdgeStopsPull_RefusedThenNextPlayerPull
     EXPECT_EQ(SrsEdgeStateIngestConnected, edge->state_);
 
     ingester->start_called_ = false;
-    edge->on_all_client_stop();
+    edge->on_client_stop();
     EXPECT_TRUE(ingester->stop_called_);
     EXPECT_EQ(ERROR_RTMP_EDGE_PLAY_STATE, srs_error_code(ingester->play_err_));
     EXPECT_FALSE(ingester->start_called_);

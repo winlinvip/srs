@@ -37,6 +37,7 @@
 #include <srs_utest_ai41.hpp>
 #include <srs_utest_ai42.hpp>
 #include <srs_utest_ai44.hpp>
+#include <srs_utest_ai55.hpp>
 #include <srs_utest_manual_config.hpp>
 #include <srs_utest_manual_coworkers.hpp>
 #include <srs_utest_manual_kernel.hpp>
@@ -1104,19 +1105,17 @@ public:
     }
 };
 
-// The stream an RTMP client plays or publishes. It publishes as SrsLiveSource does, so an idle publisher is found,
+// The stream an RTMP client plays or publishes. It publishes as SrsRtmpSource does, so an idle publisher is found,
 // and it can refuse a publisher's messages, as when the origin hub, a bridge or the edge's upstream fails.
-class RtmpConnUtestSource : public MockLiveSourceForPublishMessage
+class RtmpConnUtestSource : public MockRtmpSourceForPublishMessage
 {
 public:
-    MockLiveSourceHandler handler_mock_;
+    MockRtmpSourceHandler handler_mock_;
     srs_error_t audio_error_;
     srs_error_t video_error_;
     srs_error_t aggregate_error_;
     srs_error_t metadata_error_;
-    srs_error_t proxy_error_;
-    int on_edge_proxy_unpublish_count_;
-    // Whether a publish sets the source up as SrsLiveSource does, with its origin hub, or only takes the stream.
+    // Whether a publish sets the source up as SrsRtmpSource does, with its origin hub, or only takes the stream.
     bool publish_as_source_;
 
 public:
@@ -1127,8 +1126,6 @@ public:
         video_error_ = srs_success;
         aggregate_error_ = srs_success;
         metadata_error_ = srs_success;
-        proxy_error_ = srs_success;
-        on_edge_proxy_unpublish_count_ = 0;
         publish_as_source_ = true;
     }
     virtual ~RtmpConnUtestSource()
@@ -1137,7 +1134,6 @@ public:
         srs_freep(video_error_);
         srs_freep(aggregate_error_);
         srs_freep(metadata_error_);
-        srs_freep(proxy_error_);
         handler_ = NULL;
     }
 
@@ -1145,49 +1141,37 @@ public:
     virtual srs_error_t on_publish()
     {
         if (!publish_as_source_) {
-            return MockLiveSource::on_publish();
+            return MockRtmpSource::on_publish();
         }
-        return SrsLiveSource::on_publish();
+        return SrsRtmpSource::on_publish();
     }
     virtual srs_error_t on_audio(SrsRtmpCommonMessage *audio)
     {
         if (audio_error_ != srs_success) {
             return srs_error_copy(audio_error_);
         }
-        return MockLiveSource::on_audio(audio);
+        return MockRtmpSource::on_audio(audio);
     }
     virtual srs_error_t on_video(SrsRtmpCommonMessage *video)
     {
         if (video_error_ != srs_success) {
             return srs_error_copy(video_error_);
         }
-        return MockLiveSource::on_video(video);
+        return MockRtmpSource::on_video(video);
     }
     virtual srs_error_t on_aggregate(SrsRtmpCommonMessage *msg)
     {
         if (aggregate_error_ != srs_success) {
             return srs_error_copy(aggregate_error_);
         }
-        return MockLiveSourceForPublishMessage::on_aggregate(msg);
+        return MockRtmpSourceForPublishMessage::on_aggregate(msg);
     }
     virtual srs_error_t on_meta_data(SrsRtmpCommonMessage *msg, SrsOnMetaDataPacket *metadata)
     {
         if (metadata_error_ != srs_success) {
             return srs_error_copy(metadata_error_);
         }
-        return MockLiveSourceForPublishMessage::on_meta_data(msg, metadata);
-    }
-    virtual srs_error_t on_edge_proxy_publish(SrsRtmpCommonMessage *msg)
-    {
-        if (proxy_error_ != srs_success) {
-            return srs_error_copy(proxy_error_);
-        }
-        return MockLiveSourceForPublishMessage::on_edge_proxy_publish(msg);
-    }
-    virtual void on_edge_proxy_unpublish()
-    {
-        on_edge_proxy_unpublish_count_++;
-        SrsLiveSource::on_edge_proxy_unpublish();
+        return MockRtmpSourceForPublishMessage::on_meta_data(msg, metadata);
     }
 };
 
@@ -1200,7 +1184,10 @@ public:
     MockSrsConfig conf_;
     SrsStatistic stat_;
     RtmpConnUtestHooks hooks_;
-    MockLiveSourceManager sources_;
+    // On an edge, the push of the source to the origin.
+    MockAppFactoryForEdgePuller pushes_;
+    SrsOriginHubManager hubs_;
+    MockRtmpSourceManager sources_;
     RtmpConnUtestSource *source_;
     SrsStreamPublishTokenManager tokens_;
     MockRtcSourceManager rtc_sources_;
@@ -1324,19 +1311,22 @@ private:
 
         source_ = new RtmpConnUtestSource();
         source_->config_ = &conf_;
-        sources_.mock_source_ = SrsSharedPtr<SrsLiveSource>(source_);
+        source_->app_factory_ = &pushes_;
+        source_->origin_hubs_ = &hubs_;
+        source_->rtc_sources_ = &rtc_sources_;
+#ifdef SRS_RTSP
+        source_->rtsp_sources_ = &rtsp_sources_;
+#endif
+        sources_.mock_source_ = SrsSharedPtr<SrsRtmpSource>(source_);
 
         conn_ = new SrsRtmpConn(new MockRtmpTransport(), "192.168.1.100", 50000);
         conn_->config_ = &conf_;
         conn_->stat_ = &stat_;
         conn_->hooks_ = &hooks_;
-        conn_->live_sources_ = &sources_;
+        conn_->rtmp_sources_ = &sources_;
         conn_->stream_publish_tokens_ = &tokens_;
         conn_->rtc_sources_ = &rtc_sources_;
         conn_->srt_sources_ = &srt_sources_;
-#ifdef SRS_RTSP
-        conn_->rtsp_sources_ = &rtsp_sources_;
-#endif
         conn_->manager_ = &manager_;
         conn_->assemble();
         dynamic_cast<SrsSecurity *>(dynamic_cast<SrsEnhancedSecurity *>(conn_->security_)->security_)->config_ = &conf_;
@@ -2043,14 +2033,12 @@ VOID TEST(AppRtmpConnTest, InterruptPendingAtPublishToken_PublishRefused)
     EXPECT_EQ(0, c.rtmp_->start_fmle_publish_count_);
 }
 
-// An encoder publishes to an edge vhost that has WebRTC and RTMP to WebRTC on. The edge forwards the publish to the
-// origin, with WebRTC off as edges do not serve it, and when the encoder leaves, the edge stops its publish to the
-// origin.
-VOID TEST(AppRtmpConnTest, PublisherOnEdgeWithRtc_ForwardedWithoutRtc)
+// An encoder publishes to an edge vhost that has WebRTC and RTMP to WebRTC on. The edge publishes the stream to its RTMP
+// source, as an origin does, whose bridge pushes it to the origin, with WebRTC off as edges do not serve it.
+VOID TEST(AppRtmpConnTest, PublisherOnEdgeWithRtc_PublishedWithoutRtc)
 {
     srs_error_t err;
 
-    ListenerUtestLog log;
     RtmpConnUtestClient c;
     HELPER_ASSERT_SUCCESS(c.open("rtc_server { enabled on; listen 8000; } vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
                                  "rtc { enabled on; rtmp_to_rtc on; } }",
@@ -2061,18 +2049,14 @@ VOID TEST(AppRtmpConnTest, PublisherOnEdgeWithRtc_ForwardedWithoutRtc)
 
     c.publish_audio(0);
     srs_usleep(1 * SRS_UTIME_MILLISECONDS);
-    EXPECT_EQ(1, c.source_->on_edge_proxy_publish_count_);
-    EXPECT_EQ(0, c.source_->on_audio_count_);
+    EXPECT_EQ(1, c.source_->on_audio_count_);
+    EXPECT_EQ(1, c.pushes_.nb_pushes_);
 
     c.rtmp_->client_closes();
     c.wait_done();
     ASSERT_TRUE(c.done_);
-    EXPECT_EQ(1, c.source_->on_edge_proxy_unpublish_count_);
+    EXPECT_EQ(1, c.pushes_.nb_push_stops_);
     EXPECT_EQ(0, c.rtc_sources_.fetch_or_create_count_);
-    EXPECT_EQ(1, log.warns("disable WebRTC for edge vhost=__defaultVhost__"));
-#ifdef SRS_FFMPEG_FIT
-    EXPECT_EQ(1, log.warns("disable RTMP to WebRTC for edge vhost=__defaultVhost__"));
-#endif
 }
 
 #ifdef SRS_RTSP
@@ -2168,7 +2152,7 @@ VOID TEST(AppRtmpConnTest, SourceRefusesPublisherMessage_PublishEnds)
     RtmpConnUtestClient c;
     HELPER_ASSERT_SUCCESS(c.open("vhost __defaultVhost__ { }", SrsRtmpConnFMLEPublish));
     c.conn_->info_->type_ = SrsRtmpConnFMLEPublish;
-    SrsSharedPtr<SrsLiveSource> source = c.sources_.mock_source_;
+    SrsSharedPtr<SrsRtmpSource> source = c.sources_.mock_source_;
 
     if (true) {
         c.source_->audio_error_ = srs_error_new(ERROR_HLS_WRITE_FAILED, "hls");
@@ -2197,13 +2181,6 @@ VOID TEST(AppRtmpConnTest, SourceRefusesPublisherMessage_PublishEnds)
         SrsUniquePtr<SrsRtmpCommonMessage> msg(rtmp_conn_utest_message(RTMP_MSG_AMF0DataMessage, data.data_));
         rtmp_conn_utest_expect(c.conn_->handle_publish_message(source, msg.get()), ERROR_HLS_WRITE_FAILED, "consume metadata");
     }
-
-    if (true) {
-        c.conn_->info_->edge_ = true;
-        c.source_->proxy_error_ = srs_error_new(ERROR_SOCKET_WRITE, "origin gone");
-        SrsUniquePtr<SrsRtmpCommonMessage> msg(RtmpConnUtestClient::rtmp_conn_utest_audio(0));
-        rtmp_conn_utest_expect(c.conn_->handle_publish_message(source, msg.get()), ERROR_SOCKET_WRITE, "proxy publish");
-    }
 }
 
 // An encoder sends messages that are not media, data or commands, such as an acknowledgement of the bytes it got, or
@@ -2215,7 +2192,7 @@ VOID TEST(AppRtmpConnTest, PublisherSendsAckOrUserControl_Ignored)
     RtmpConnUtestClient c;
     HELPER_ASSERT_SUCCESS(c.open("vhost __defaultVhost__ { }", SrsRtmpConnFMLEPublish));
     c.conn_->info_->type_ = SrsRtmpConnFMLEPublish;
-    SrsSharedPtr<SrsLiveSource> source = c.sources_.mock_source_;
+    SrsSharedPtr<SrsRtmpSource> source = c.sources_.mock_source_;
 
     SrsUniquePtr<SrsRtmpCommonMessage> ack(rtmp_conn_utest_message(RTMP_MSG_Acknowledgement, string("\x00\x26\x25\xa0", 4)));
     HELPER_EXPECT_SUCCESS(c.conn_->handle_publish_message(source, ack.get()));
@@ -2279,13 +2256,24 @@ VOID TEST(AppRtmpConnTest, EdgePlayerJoinsWhileEdgeStops_Refused)
     RtmpConnUtestClient c;
     HELPER_ASSERT_SUCCESS(c.open(string("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } ") + rtmp_conn_utest_all_hooks + " }", SrsRtmpConnPlay));
     MockSrsRequest req("__defaultVhost__", "live", "livestream");
-    SrsSharedPtr<SrsLiveSource> source;
+    SrsSharedPtr<SrsRtmpSource> source;
     HELPER_ASSERT_SUCCESS(c.sources_.fetch_or_create(&req, source));
-    c.source_->play_edge_->state_ = SrsEdgeStateIngestStopping;
+
+    SrsEdgePuller puller;
+    puller.config_ = &c.conf_;
+    puller.rtmp_sources_ = &c.sources_;
+    c.source_->set_viewer_handler(&puller);
+    SrsPlayEdge *edge = new SrsPlayEdge();
+    HELPER_ASSERT_SUCCESS(edge->initialize(source, &req));
+    edge->state_ = SrsEdgeStateIngestStopping;
+    puller.edges_[req.get_stream_url()] = edge;
 
     rtmp_conn_utest_expect(c.conn_->do_cycle(), ERROR_RTMP_EDGE_PLAY_STATE, "rtmp: create consumer");
     EXPECT_STREQ("on_connect,on_play,on_stop,on_close", c.hooks_.called().c_str());
     EXPECT_TRUE(c.source_->consumers_.empty());
+
+    edge->state_ = SrsEdgeStateInit;
+    c.source_->set_viewer_handler(NULL);
 }
 
 static void *rtmp_conn_utest_st_thread_create_out_of_memory(void *(*start)(void *arg), void *arg, int joinable, int stack_size)
@@ -2533,8 +2521,9 @@ class RtmpSourceUtestFactory : public SrsAppFactory
 public:
     ISrsAppConfig *config_;
     ISrsStatistic *stat_;
+    ISrsClock *clk_;
     bool real_dvr_;
-    // The last hub made and its parts, owned by the source.
+    // The last hub made and its parts, owned by the hub manager.
     SrsOriginHub *hub_;
     RtmpSourceUtestHls *hls_;
     RtmpSourceUtestDash *dash_;
@@ -2547,6 +2536,7 @@ public:
     {
         config_ = NULL;
         stat_ = NULL;
+        clk_ = NULL;
         real_dvr_ = false;
         hub_ = NULL;
         hls_ = NULL;
@@ -2562,6 +2552,9 @@ public:
         SrsOriginHub *hub = new SrsOriginHub();
         hub->config_ = config_;
         hub->stat_ = stat_;
+        if (clk_) {
+            hub->clk_ = clk_;
+        }
 
         srs_freep(hub->hls_);
         hub->hls_ = hls_ = new RtmpSourceUtestHls();
@@ -2584,35 +2577,37 @@ public:
     }
 };
 
-// A live stream of the server: the real SrsLiveSource with the vhost from config text, its origin hub, a real
+// A live stream of the server: the real SrsRtmpSource with the vhost from config text, its origin hub, a real
 // statistic and the clock of the test. Encoders publish to it, and players take its messages, as SrsRtmpConn does.
 class RtmpSourceUtestStream
 {
 public:
     MockSrsConfig conf_;
     SrsStatistic stat_;
-    MockLiveSourceHandler handler_;
+    MockRtmpSourceHandler handler_;
     MockClockForPithyPrint clock_;
     RtmpSourceUtestFactory factory_;
+    SrsOriginHubManager hubs_;
     MockSrsRequest req_;
-    SrsSharedPtr<SrsLiveSource> source_;
-    std::vector<SrsLiveConsumer *> players_;
+    SrsSharedPtr<SrsRtmpSource> source_;
+    std::vector<SrsRtmpConsumer *> players_;
 
 public:
     RtmpSourceUtestStream() : req_("__defaultVhost__", "live", "livestream")
     {
         clock_.now_ = 100 * SRS_UTIME_SECONDS;
+        hubs_.app_factory_ = &factory_;
     }
     virtual ~RtmpSourceUtestStream()
     {
         for (int i = 0; i < (int)players_.size(); i++) {
-            SrsLiveConsumer *player = players_.at(i);
+            SrsRtmpConsumer *player = players_.at(i);
             srs_freep(player);
         }
     }
 
 public:
-    // Creates the source of the stream, as SrsLiveSourceManager::fetch_or_create does.
+    // Creates the source of the stream, as SrsRtmpSourceManager::fetch_or_create does.
     srs_error_t open(std::string text)
     {
         srs_error_t err = srs_success;
@@ -2622,22 +2617,24 @@ public:
         }
         factory_.config_ = &conf_;
         factory_.stat_ = &stat_;
+        factory_.clk_ = &clock_;
 
-        SrsLiveSource *source = new SrsLiveSource();
+        SrsRtmpSource *source = new SrsRtmpSource();
         source->config_ = &conf_;
         source->stat_ = &stat_;
         source->handler_ = &handler_;
         source->app_factory_ = &factory_;
+        source->origin_hubs_ = &hubs_;
         source->clk_ = &clock_;
-        source_ = SrsSharedPtr<SrsLiveSource>(source);
+        source_ = SrsSharedPtr<SrsRtmpSource>(source);
         source->assemble();
 
         return source->initialize(source_, &req_);
     }
     // A player joins, getting the cached metadata, sequence headers and GOP, as SrsRtmpConn::playing does.
-    SrsLiveConsumer *play()
+    SrsRtmpConsumer *play()
     {
-        SrsLiveConsumer *player = NULL;
+        SrsRtmpConsumer *player = NULL;
         srs_error_t err = source_->create_consumer(player);
         EXPECT_TRUE(err == srs_success) << srs_error_desc(err);
         srs_freep(err);
@@ -2652,7 +2649,7 @@ public:
         return player;
     }
     // The player leaves.
-    void leave(SrsLiveConsumer *player)
+    void leave(SrsRtmpConsumer *player)
     {
         players_.erase(std::find(players_.begin(), players_.end(), player));
         srs_freep(player);
@@ -2714,7 +2711,7 @@ public:
 
 // What the player got since it last read: A and V for the sequence headers, a and v for frames, m for the metadata, each
 // with its time.
-static string rtmp_source_utest_got(SrsLiveConsumer *player)
+static string rtmp_source_utest_got(SrsRtmpConsumer *player)
 {
     SrsMessageArray msgs(256);
     int count = 0;
@@ -2770,7 +2767,7 @@ VOID TEST(AppRtmpSourceTest, MixCorrectVideoAheadOfAudio_PlayerGetsTimeOrder)
     for (int i = 0; i < 2; i++) {
         RtmpSourceUtestStream s;
         HELPER_ASSERT_SUCCESS(s.open(configs[i]));
-        SrsLiveConsumer *player = s.play();
+        SrsRtmpConsumer *player = s.play();
         HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
         HELPER_ASSERT_SUCCESS(s.start_av(0));
@@ -2795,7 +2792,7 @@ VOID TEST(AppRtmpSourceTest, MixCorrectAudioOnlyOrVideoOnly_HeldForTenMessages)
     for (int kind = 0; kind < 2; kind++) {
         RtmpSourceUtestStream s;
         HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { mix_correct on; time_jitter off; } }"));
-        SrsLiveConsumer *player = s.play();
+        SrsRtmpConsumer *player = s.play();
         HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
         for (int i = 0; i < 11; i++) {
@@ -2831,7 +2828,7 @@ VOID TEST(AppRtmpSourceTest, TimestampsJumpBack_WarnedOncePerPublish)
     ListenerUtestLog log;
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
     HELPER_ASSERT_SUCCESS(s.start_av(0));
@@ -2877,7 +2874,7 @@ VOID TEST(AppRtmpSourceTest, AtcStream_SequenceHeadersTakeAbsoluteTime)
     EXPECT_EQ(t + 40, s.source_->meta_->vsh()->timestamp_);
     EXPECT_EQ(t + 40, s.source_->meta_->data()->timestamp_);
 
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     EXPECT_STREQ("m3600000,A3600000,V3600000,v3600000,a3600010,v3600040", rtmp_source_utest_got(player).c_str());
     s.source_->on_unpublish();
 }
@@ -2890,7 +2887,7 @@ VOID TEST(AppRtmpSourceTest, RepublishSameVideoSequenceHeader_ReduceDropsIt)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { reduce_sequence_header on; time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.video(0, flv_utest_avc_sh, sizeof(flv_utest_avc_sh)));
@@ -2920,7 +2917,7 @@ VOID TEST(AppRtmpSourceTest, PlayerWaitingBeforePublish_ReduceSendsFirstMetadata
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { reduce_sequence_header on; time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.metadata(0));
@@ -2938,7 +2935,7 @@ VOID TEST(AppRtmpSourceTest, SameOrChangedMetadataAgain_ReduceDropsOnlySame)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { reduce_sequence_header on; time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.metadata(0));
@@ -2954,7 +2951,7 @@ VOID TEST(AppRtmpSourceTest, SameOrChangedMetadataAgain_ReduceDropsOnlySame)
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.metadata(100, 1280));
     EXPECT_STREQ("", rtmp_source_utest_got(player).c_str());
-    SrsLiveConsumer *late = s.play();
+    SrsRtmpConsumer *late = s.play();
     EXPECT_STREQ("m100", rtmp_source_utest_got(late).c_str());
 
     HELPER_ASSERT_SUCCESS(s.metadata(110));
@@ -2970,7 +2967,7 @@ VOID TEST(AppRtmpSourceTest, SameMetadataAgainWithoutReduce_Sent)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.metadata(0));
@@ -2991,7 +2988,7 @@ VOID TEST(AppRtmpSourceTest, AggregateCutInsideTag_Refused)
     for (int cut = 1; cut < (int)second.size(); cut++) {
         RtmpSourceUtestStream s;
         HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-        SrsLiveConsumer *player = s.play();
+        SrsRtmpConsumer *player = s.play();
         HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
         err = s.aggregate(1000, first + second.substr(0, cut));
@@ -3004,7 +3001,7 @@ VOID TEST(AppRtmpSourceTest, AggregateCutInsideTag_Refused)
     // The whole message is taken, its times made absolute from the message's.
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(s.aggregate(1000, first + second));
     EXPECT_STREQ("A1000,a1023", rtmp_source_utest_got(player).c_str());
@@ -3025,7 +3022,7 @@ VOID TEST(AppRtmpSourceTest, CorruptSequenceHeader_PublisherRefused)
 
         RtmpSourceUtestStream s;
         HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
-        SrsLiveConsumer *player = s.play();
+        SrsRtmpConsumer *player = s.play();
         HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
         const uint8_t *data = is_video ? flv_utest_avc_sh : aac_sh_cut;
@@ -3082,7 +3079,7 @@ VOID TEST(AppRtmpSourceTest, HlsFailsOnFrame_HlsOnErrorStrategy)
             bool is_video = kind == 1;
             RtmpSourceUtestStream s;
             HELPER_ASSERT_SUCCESS(s.open(string("vhost __defaultVhost__ { play { time_jitter off; } hls { enabled on; hls_on_error ") + cases[i].strategy_ + "; } }"));
-            SrsLiveConsumer *player = s.play();
+            SrsRtmpConsumer *player = s.play();
             HELPER_ASSERT_SUCCESS(s.source_->on_publish());
             HELPER_ASSERT_SUCCESS(s.start_av(0));
             EXPECT_STREQ("V0,A0,v0", rtmp_source_utest_got(player).c_str());
@@ -3102,7 +3099,7 @@ VOID TEST(AppRtmpSourceTest, HlsFailsOnFrame_HlsOnErrorStrategy)
                 EXPECT_EQ(cases[i].code_, srs_error_code(err)) << i << "," << kind;
                 string desc = srs_error_summary(err);
                 srs_freep(err);
-                EXPECT_NE(string::npos, desc.find(is_video ? "hub consume video" : "consume audio")) << desc;
+                EXPECT_NE(string::npos, desc.find(is_video ? "hub target video" : "hub target audio")) << desc;
                 EXPECT_NE(string::npos, desc.find(is_video ? "hls: video" : "hls: audio")) << desc;
                 EXPECT_STREQ("", rtmp_source_utest_got(player).c_str()) << i;
             }
@@ -3123,7 +3120,7 @@ VOID TEST(AppRtmpSourceTest, DashOrDvrFailsOnFrame_StoppedStreamGoesOn)
 
         RtmpSourceUtestStream s;
         HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-        SrsLiveConsumer *player = s.play();
+        SrsRtmpConsumer *player = s.play();
         HELPER_ASSERT_SUCCESS(s.source_->on_publish());
         HELPER_ASSERT_SUCCESS(s.start_av(0));
         EXPECT_STREQ("V0,A0,v0", rtmp_source_utest_got(player).c_str());
@@ -3158,7 +3155,7 @@ VOID TEST(AppRtmpSourceTest, DvrFailsOnMetadata_PublisherDisconnected)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { play { time_jitter off; } }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
 
     s.factory_.dvr_->meta_error_ = srs_error_new(ERROR_SYSTEM_FILE_WRITE, "full disk");
@@ -3181,6 +3178,10 @@ VOID TEST(AppRtmpSourceTest, HubPartCannotStart_PublishRefused)
         HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
         RtmpSourceUtestFactory &f = s.factory_;
 
+        // The hub of the stream, as an earlier publish made it.
+        SrsSharedPtr<ISrsOriginHub> hub;
+        HELPER_ASSERT_SUCCESS(s.hubs_.fetch_or_create(&s.req_, hub));
+
         srs_error_t *errs[] = {&f.encoder_->publish_error_, &f.hls_->publish_error_, &f.dash_->publish_error_, &f.dvr_->publish_error_, &f.exec_->publish_error_};
         *errs[i] = srs_error_new(ERROR_SYSTEM_FILE_WRITE, "cannot start");
 
@@ -3188,36 +3189,43 @@ VOID TEST(AppRtmpSourceTest, HubPartCannotStart_PublishRefused)
         EXPECT_EQ(ERROR_SYSTEM_FILE_WRITE, srs_error_code(err)) << i;
         string desc = srs_error_summary(err);
         srs_freep(err);
-        EXPECT_NE(string::npos, desc.find("hub publish")) << desc;
+        EXPECT_NE(string::npos, desc.find("hub target publish")) << desc;
         EXPECT_NE(string::npos, desc.find(wraps[i])) << desc;
 
         int started[] = {f.encoder_->on_publish_count_, f.hls_->on_publish_count_, f.dash_->on_publish_count_, f.dvr_->on_publish_count_, f.exec_->on_publish_count_};
         for (int j = 0; j < 5; j++) {
             EXPECT_EQ(j <= i ? 1 : 0, started[j]) << i << "," << j;
         }
-        EXPECT_FALSE(f.hub_->active());
         EXPECT_EQ(0, s.handler_.on_publish_count_);
         EXPECT_TRUE(s.stat_.find_stream_by_url(s.req_.get_stream_url()) == NULL);
 
         // The connection releases the publish, as SrsRtmpConn::release_publish does.
         s.source_->on_unpublish();
-        EXPECT_TRUE(s.source_->can_publish(false));
+        EXPECT_TRUE(s.source_->can_publish());
+        EXPECT_FALSE(f.hub_->is_active_);
     }
 }
 
-// A vhost whose DVR plan is mistyped. The stream's source cannot be made, so every client of the stream is refused.
-VOID TEST(AppRtmpSourceTest, DvrPlanMistyped_SourceRefused)
+// A vhost whose DVR plan is mistyped. The stream's hub cannot be made, so every publisher of the stream is refused, and
+// the stream stays free for the next one.
+VOID TEST(AppRtmpSourceTest, DvrPlanMistyped_PublisherRefused)
 {
     srs_error_t err;
 
     RtmpSourceUtestStream s;
     s.factory_.real_dvr_ = true;
-    err = s.open("vhost __defaultVhost__ { dvr { enabled on; dvr_plan sesion; } }");
-    EXPECT_EQ(ERROR_DVR_ILLEGAL_PLAN, srs_error_code(err));
-    string desc = srs_error_summary(err);
-    srs_freep(err);
-    EXPECT_NE(string::npos, desc.find("hub")) << desc;
-    EXPECT_NE(string::npos, desc.find("dvr initialize")) << desc;
+    HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { dvr { enabled on; dvr_plan sesion; } }"));
+
+    for (int i = 0; i < 2; i++) {
+        err = s.source_->on_publish();
+        EXPECT_EQ(ERROR_DVR_ILLEGAL_PLAN, srs_error_code(err));
+        string desc = srs_error_summary(err);
+        srs_freep(err);
+        EXPECT_NE(string::npos, desc.find("create origin hub")) << desc;
+        EXPECT_NE(string::npos, desc.find("dvr initialize")) << desc;
+        EXPECT_TRUE(s.source_->can_publish());
+        EXPECT_TRUE(s.hubs_.pool_.empty());
+    }
 }
 
 // DVR opens a new segment, or DASH resumes after its dispose, and the hub feeds it the cached metadata and sequence
@@ -3247,22 +3255,23 @@ VOID TEST(AppRtmpSourceTest, DvrNewSegmentOrDashResumeOnFullDisk_RequestShFails)
     }
 }
 
-// The source manager's 3s check of a stream. The source is kept while its encoder publishes, while a player stays after
-// the encoder left, and while HLS keeps its files for hls_dispose after the last player left; then it is freed.
-VOID TEST(AppRtmpSourceTest, SourceCleanup_KeptWhilePublishingPlayingOrHlsDisposing)
+// The source manager's 3s check of a stream. The source is kept while its encoder publishes and while a player stays
+// after the encoder left; then it is freed. The hub manager keeps the stream's hub while HLS keeps its files for
+// hls_dispose after the encoder left, whether a player stays or not; then it is freed.
+VOID TEST(AppRtmpSourceTest, SourceCleanup_KeptWhilePublishingOrPlaying)
 {
     srs_error_t err;
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
     MockStreamPublishTokensForSourceManager tokens;
-    SrsLiveSourceManager manager;
+    SrsRtmpSourceManager manager;
     manager.stream_publish_tokens_ = &tokens;
     string url = s.req_.get_stream_url();
     manager.pool_[url] = s.source_;
 
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     s.clock_.now_ += 10 * SRS_UTIME_SECONDS;
     HELPER_EXPECT_SUCCESS(manager.notify(0, 0, 0));
     EXPECT_EQ(1, (int)manager.pool_.size());
@@ -3273,31 +3282,19 @@ VOID TEST(AppRtmpSourceTest, SourceCleanup_KeptWhilePublishingPlayingOrHlsDispos
     EXPECT_EQ(1, (int)manager.pool_.size());
 
     s.factory_.hls_->cleanup_delay_ = 30 * SRS_UTIME_SECONDS;
+    HELPER_EXPECT_SUCCESS(s.hubs_.notify(0, 0, 0));
+    EXPECT_EQ(1, (int)s.hubs_.pool_.size());
+
     s.leave(player);
     s.clock_.now_ += 10 * SRS_UTIME_SECONDS;
     HELPER_EXPECT_SUCCESS(manager.notify(0, 0, 0));
-    EXPECT_EQ(1, (int)manager.pool_.size());
-
-    s.clock_.now_ += 21 * SRS_UTIME_SECONDS;
-    HELPER_EXPECT_SUCCESS(manager.notify(0, 0, 0));
     EXPECT_TRUE(manager.pool_.empty());
-}
+    HELPER_EXPECT_SUCCESS(s.hubs_.notify(0, 0, 0));
+    EXPECT_EQ(1, (int)s.hubs_.pool_.size());
 
-// A second encoder publishes to an edge stream whose first encoder is proxied to the origin. The edge stream cannot take
-// it, and takes one again once the first left.
-VOID TEST(AppRtmpSourceTest, EdgeStreamProxyingEncoder_SecondEncoderRefused)
-{
-    srs_error_t err;
-
-    RtmpSourceUtestStream s;
-    HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } }"));
-    EXPECT_TRUE(s.source_->can_publish(true));
-
-    s.source_->publish_edge_->state_ = SrsEdgeStatePublish;
-    EXPECT_FALSE(s.source_->can_publish(true));
-
-    s.source_->publish_edge_->state_ = SrsEdgeStateInit;
-    EXPECT_TRUE(s.source_->can_publish(true));
+    s.clock_.now_ += 11 * SRS_UTIME_SECONDS;
+    HELPER_EXPECT_SUCCESS(s.hubs_.notify(0, 0, 0));
+    EXPECT_TRUE(s.hubs_.pool_.empty());
 }
 
 // A player of a stream whose encoder publishes again. The player logs the new source id once, with the one before.
@@ -3308,7 +3305,7 @@ VOID TEST(AppRtmpSourceTest, PlayerOfRepublishedStream_LogsSourceIdOnce)
     ListenerUtestLog log;
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     SrsContextId first = _srs_context->generate_id();
     SrsContextId second = _srs_context->generate_id();
@@ -3334,7 +3331,7 @@ VOID TEST(AppRtmpSourceTest, PausedPlayer_WaitsOnePulse)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
     HELPER_ASSERT_SUCCESS(s.source_->on_publish());
     HELPER_ASSERT_SUCCESS(player->on_play_client_pause(true));
 
@@ -3359,7 +3356,7 @@ VOID TEST(AppRtmpSourceTest, HttpPlayerJoinsBeforeFastCacheFilled_GetsNothing)
 
     RtmpSourceUtestStream s;
     HELPER_ASSERT_SUCCESS(s.open("vhost __defaultVhost__ { }"));
-    SrsLiveConsumer *player = s.play();
+    SrsRtmpConsumer *player = s.play();
 
     SrsMessageQueue cache;
     HELPER_EXPECT_SUCCESS(cache.dump_packets(player, false, SrsRtmpJitterAlgorithmFULL));
@@ -3989,7 +3986,7 @@ public:
         }
         return builder_->on_publish();
     }
-    // The encoder stops, as SrsRtmpBridge::on_unpublish does, and the live source frees the bridge.
+    // The encoder stops, as SrsRtmpBridge::on_unpublish does, and the RTMP source frees the bridge.
     void unpublish()
     {
         builder_->on_unpublish();
@@ -5057,7 +5054,7 @@ public:
     RtmpConnUtestHooks hooks_;
     SrsStreamPublishTokenManager tokens_;
     SrsSrtSourceManager srt_sources_;
-    MockLiveSourceManager live_sources_;
+    MockRtmpSourceManager rtmp_sources_;
     MockRtcSourceManager rtc_sources_;
     SrtConnUtestManager manager_;
     MockSrsRequest req_;
@@ -5196,7 +5193,7 @@ private:
         conn_->hooks_ = &hooks_;
         conn_->stream_publish_tokens_ = &tokens_;
         conn_->srt_sources_ = &srt_sources_;
-        conn_->live_sources_ = &live_sources_;
+        conn_->rtmp_sources_ = &rtmp_sources_;
         conn_->rtc_sources_ = &rtc_sources_;
         if (io) {
             srs_freep(conn_->srt_conn_);
@@ -5321,7 +5318,7 @@ VOID TEST(AppSrtConnTest, StreamIdWithUnknownModeOrNoResource_Refused)
 
         rtmp_conn_utest_expect(c.run(), ERROR_SRT_CONN, "invalid srt streamid");
         EXPECT_STREQ("", c.hooks_.called().c_str());
-        EXPECT_EQ(0, c.live_sources_.fetch_or_create_count_);
+        EXPECT_EQ(0, c.rtmp_sources_.fetch_or_create_count_);
         EXPECT_TRUE(c.token_free());
     }
 }
@@ -5590,31 +5587,36 @@ VOID TEST(AppSrtConnTest, NoCoroutineForClientOrReceiveThread_Refused)
     }
 }
 
-// An SRT encoder to a vhost whose DVR plan is mistyped. The stream's live source cannot be made, so the encoder is
-// refused after its on_publish, which gets its on_unpublish, and its publish token is released.
+// An SRT encoder to a vhost with srt_to_rtmp whose DVR plan is mistyped. The stream's origin hub cannot be made, so
+// the encoder is refused after its on_publish, which gets its on_unpublish, and its publish token is released.
 VOID TEST(AppSrtConnTest, EncoderOfVhostWithMistypedDvrPlan_Refused)
 {
     srs_error_t err;
 
     RtmpSourceUtestFactory factory;
     factory.real_dvr_ = true;
-    MockLiveSourceHandler handler;
+    MockRtmpSourceHandler handler;
+    SrsOriginHubManager hubs;
+    hubs.app_factory_ = &factory;
 
     SrtConnUtestClient c;
-    HELPER_ASSERT_SUCCESS(c.open(srt_conn_utest_vhost("dvr { enabled on; dvr_plan sesion; }"), "#!::r=live/livestream,m=publish"));
+    HELPER_ASSERT_SUCCESS(c.open(string("vhost __defaultVhost__ { srt { enabled on; srt_to_rtmp on; } ") + rtmp_conn_utest_all_hooks +
+                                     " dvr { enabled on; dvr_plan sesion; } }",
+                                 "#!::r=live/livestream,m=publish"));
     factory.config_ = &c.conf_;
     factory.stat_ = &c.stat_;
 
-    // The live source the server makes for the stream, from the same config.
-    SrsLiveSource *live = new SrsLiveSource();
+    // The RTMP source the server makes for the stream, from the same config.
+    SrsRtmpSource *live = new SrsRtmpSource();
     live->config_ = &c.conf_;
     live->stat_ = &c.stat_;
     live->handler_ = &handler;
     live->app_factory_ = &factory;
-    c.live_sources_.mock_source_ = SrsSharedPtr<SrsLiveSource>(live);
+    live->origin_hubs_ = &hubs;
+    c.rtmp_sources_.mock_source_ = SrsSharedPtr<SrsRtmpSource>(live);
     live->assemble();
 
-    rtmp_conn_utest_expect(c.run(), ERROR_DVR_ILLEGAL_PLAN, "create source");
+    rtmp_conn_utest_expect(c.run(), ERROR_DVR_ILLEGAL_PLAN, "create origin hub");
     EXPECT_STREQ("on_connect,on_publish,on_unpublish,on_close", c.hooks_.called().c_str());
     EXPECT_TRUE(c.source_->can_publish());
     EXPECT_TRUE(c.token_free());

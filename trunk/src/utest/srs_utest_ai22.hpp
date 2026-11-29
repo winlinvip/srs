@@ -290,6 +290,13 @@ class MockPublishEdge : public ISrsPublishEdge
 public:
     MockPublishEdge();
     virtual ~MockPublishEdge();
+
+public:
+    virtual void set_queue_size(srs_utime_t queue_size);
+    virtual srs_error_t initialize(ISrsRequest *req);
+    virtual srs_error_t on_client_publish();
+    virtual srs_error_t on_proxy_publish(SrsMediaPacket *msg);
+    virtual void on_proxy_unpublish();
 };
 
 // Mock edge ingester for testing SrsPlayEdge
@@ -307,7 +314,7 @@ public:
     virtual ~MockEdgeIngester();
 
 public:
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPlayEdge *e, ISrsRequest *r);
+    virtual srs_error_t initialize(SrsSharedPtr<SrsRtmpSource> s, ISrsPlayEdge *e, ISrsRequest *r);
     virtual srs_error_t start();
     virtual void stop();
     void reset();
@@ -333,10 +340,10 @@ public:
 
 public:
     virtual void set_queue_size(srs_utime_t queue_size);
-    virtual srs_error_t initialize(SrsSharedPtr<SrsLiveSource> s, ISrsPublishEdge *e, ISrsRequest *r);
+    virtual srs_error_t initialize(ISrsPublishEdge *e, ISrsRequest *r);
     virtual srs_error_t start();
     virtual void stop();
-    virtual srs_error_t proxy(SrsRtmpCommonMessage *msg);
+    virtual srs_error_t proxy(SrsMediaPacket *msg);
     void reset();
 };
 

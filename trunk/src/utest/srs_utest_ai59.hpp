@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT
 //
 
-#ifndef SRS_UTEST_AI57_HPP
-#define SRS_UTEST_AI57_HPP
+#ifndef SRS_UTEST_AI59_HPP
+#define SRS_UTEST_AI59_HPP
 
 #include <srs_utest.hpp>
 

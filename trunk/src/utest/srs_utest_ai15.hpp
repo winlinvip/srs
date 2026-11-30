@@ -722,7 +722,6 @@ public:
     virtual void subscribe(ISrsReloadHandler *handler);
     virtual void unsubscribe(ISrsReloadHandler *handler);
     virtual SrsConfDirective *get_vhost(std::string vhost, bool try_default_vhost = true);
-    virtual bool get_vhost_is_edge(std::string vhost);
     virtual bool get_vhost_origin_cluster(std::string vhost);
     void reset();
 };
@@ -1046,7 +1045,6 @@ public:
 class MockAppConfigForAcquirePublish : public MockAppConfigForRtmpConn
 {
 public:
-    bool edge_;
     bool rtc_server_enabled_;
     bool rtc_enabled_;
     bool srt_enabled_;
@@ -1064,7 +1062,6 @@ public:
     virtual bool get_srt_enabled(std::string vhost);
     virtual bool get_rtsp_server_enabled();
     virtual bool get_rtsp_enabled(std::string vhost);
-    virtual bool get_vhost_is_edge(std::string vhost);
 };
 
 #endif

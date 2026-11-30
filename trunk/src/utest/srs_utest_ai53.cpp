@@ -10,7 +10,6 @@
 
 MockAppConfigForStreamBridges::MockAppConfigForStreamBridges()
 {
-    edge_ = false;
     rtsp_enabled_ = false;
     rtsp_from_rtmp_ = false;
 
@@ -24,11 +23,6 @@ MockAppConfigForStreamBridges::MockAppConfigForStreamBridges()
 
 MockAppConfigForStreamBridges::~MockAppConfigForStreamBridges()
 {
-}
-
-bool MockAppConfigForStreamBridges::get_vhost_is_edge(std::string vhost)
-{
-    return edge_;
 }
 
 bool MockAppConfigForStreamBridges::get_rtsp_server_enabled()
@@ -50,7 +44,6 @@ MockRtmpSourcesForStreamBridges::MockRtmpSourcesForStreamBridges()
 {
     config_ = NULL;
     rtc_sources_ = NULL;
-    viewer_handler_ = NULL;
     app_factory_ = NULL;
     origin_hubs_ = NULL;
 #ifdef SRS_RTSP
@@ -74,7 +67,6 @@ srs_error_t MockRtmpSourcesForStreamBridges::fetch_or_create(ISrsRequest *r, Srs
 #ifdef SRS_RTSP
         source->rtsp_sources_ = rtsp_sources_;
 #endif
-        source->set_viewer_handler(viewer_handler_);
         if (app_factory_) {
             source->app_factory_ = app_factory_;
         }
@@ -336,31 +328,6 @@ VOID TEST(StreamBridgesTest, RtmpPublisherNotIdleWhileRtspPlays)
 }
 #endif
 
-// On an edge, an RTMP publisher publishes its RTMP source, which pushes the stream to the origin, and no conversion is
-// made, whatever the switches say.
-VOID TEST(StreamBridgesTest, RtmpPublisherOnEdgePushesToOriginOnly)
-{
-    srs_error_t err;
-
-    StreamBridgesUtestRtmpPublisher s;
-    s.config_.edge_ = true;
-    s.config_.rtc_from_rtmp_ = true;
-    s.config_.rtsp_enabled_ = true;
-    s.config_.rtsp_from_rtmp_ = true;
-    HELPER_EXPECT_SUCCESS(s.connect());
-
-    HELPER_EXPECT_SUCCESS(s.publish());
-    EXPECT_EQ(1, s.pushes_.nb_pushes_);
-    EXPECT_TRUE(s.rtmp_publishing());
-    EXPECT_FALSE(s.rtc_publishing());
-    EXPECT_FALSE(s.srt_publishing());
-    EXPECT_FALSE(s.rtsp_publishing());
-
-    s.unpublish();
-    EXPECT_EQ(1, s.pushes_.nb_push_stops_);
-    EXPECT_FALSE(s.rtmp_publishing());
-}
-
 // With srt_to_rtmp and rtmp_to_rtc, an SRT publisher feeds the RTMP source and the WebRTC source.
 VOID TEST(StreamBridgesTest, SrtPublisherFeedsRtmpAndWebrtc)
 {
@@ -438,26 +405,6 @@ VOID TEST(StreamBridgesTest, SrtPublisherFeedsNothingWithSwitchesOff)
     EXPECT_FALSE(s.srt_publishing());
 }
 
-// On an edge vhost, an SRT publisher feeds nothing, whatever the switches say.
-VOID TEST(StreamBridgesTest, SrtPublisherOnEdgeFeedsNothing)
-{
-    srs_error_t err;
-
-    StreamBridgesUtestSrtPublisher s;
-    s.config_.edge_ = true;
-    s.config_.srt_to_rtmp_ = true;
-    s.config_.rtc_from_rtmp_ = true;
-    HELPER_EXPECT_SUCCESS(s.connect());
-
-    HELPER_EXPECT_SUCCESS(s.publish());
-    EXPECT_TRUE(s.srt_publishing());
-    EXPECT_FALSE(s.rtmp_publishing());
-    EXPECT_FALSE(s.rtc_publishing());
-
-    s.unpublish();
-    EXPECT_FALSE(s.srt_publishing());
-}
-
 // With rtc_to_rtmp, a WHIP publisher feeds the RTMP source, and no SRT source.
 VOID TEST(StreamBridgesTest, WhipPublisherFeedsRtmpWithRtcToRtmp)
 {
@@ -523,24 +470,6 @@ VOID TEST(StreamBridgesTest, WhipPublisherDroppedBeforeDtls)
         EXPECT_FALSE(stream.rtc_publishing());
         EXPECT_FALSE(stream.rtmp_publishing());
     }
-}
-
-// On an edge vhost, a WHIP publisher feeds nothing, even with rtc_to_rtmp.
-VOID TEST(StreamBridgesTest, WhipPublisherOnEdgeFeedsNothing)
-{
-    srs_error_t err;
-
-    StreamBridgesUtestWhipPublisher s;
-    s.config_.edge_ = true;
-    s.config_.rtc_to_rtmp_ = true;
-
-    HELPER_EXPECT_SUCCESS(s.publish());
-    EXPECT_TRUE(s.rtc_publishing());
-    EXPECT_FALSE(s.rtmp_publishing());
-    EXPECT_FALSE(s.srt_publishing());
-
-    s.unpublish();
-    EXPECT_FALSE(s.rtc_publishing());
 }
 
 // The switches on an origin with every server and switch on. Each publisher feeds the other protocols as the
@@ -621,33 +550,6 @@ VOID TEST(StreamBridgesTest, TableWithServersOff)
     srt.initialize(&config, SrsStreamProtocolSrt, "__defaultVhost__");
     EXPECT_TRUE(srt.srt_to_rtmp_);
     EXPECT_FALSE(srt.srt_to_rtc_);
-}
-
-// An edge vhost converts nothing, whatever the switches say. Only the HTTP remux, which converts nothing, stays.
-// An RTMP publisher there goes to the origin.
-VOID TEST(StreamBridgesTest, TableOnEdge)
-{
-    MockAppConfigForStreamBridges config;
-    config.edge_ = true;
-    config.rtsp_enabled_ = true;
-    config.rtsp_from_rtmp_ = true;
-    config.rtc_from_rtmp_ = true;
-    config.srt_to_rtmp_ = true;
-    config.rtc_to_rtmp_ = true;
-
-    SrsBridgeSwitches rtmp;
-    rtmp.initialize(&config, SrsStreamProtocolRtmp, "__defaultVhost__");
-    EXPECT_FALSE(rtmp.rtmp_to_rtc_);
-    EXPECT_FALSE(rtmp.rtmp_to_rtsp_);
-
-    SrsBridgeSwitches srt;
-    srt.initialize(&config, SrsStreamProtocolSrt, "__defaultVhost__");
-    EXPECT_FALSE(srt.srt_to_rtmp_);
-    EXPECT_FALSE(srt.srt_to_rtc_);
-
-    SrsBridgeSwitches rtc;
-    rtc.initialize(&config, SrsStreamProtocolRtc, "__defaultVhost__");
-    EXPECT_FALSE(rtc.rtc_to_rtmp_);
 }
 
 // The RTMP source installs its own bridges when an RTMP publisher starts, with no connection to set them up: with

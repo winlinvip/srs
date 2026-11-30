@@ -104,7 +104,6 @@ VOID TEST(BasicWorkflowRtmpConnTest, ManuallyVerifyForPublisher)
         EXPECT_EQ(0, req->duration_);
         EXPECT_TRUE(NULL == req->args_);
         EXPECT_STREQ("rtmp", req->protocol_.c_str());
-        EXPECT_FALSE(conn->info_->edge_);
     }
 
     // Create an RTMP audio message to feed consumer.
@@ -271,7 +270,6 @@ VOID TEST(BasicWorkflowRtmpConnTest, ManuallyVerifyForPlayer)
         EXPECT_EQ(0, req->duration_);
         EXPECT_TRUE(NULL == req->args_);
         EXPECT_STREQ("rtmp", req->protocol_.c_str());
-        EXPECT_FALSE(conn->info_->edge_);
     }
 
     // Create an RTMP audio message to feed consumer.

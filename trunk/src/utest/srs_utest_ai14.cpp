@@ -3524,8 +3524,7 @@ VOID TEST(SrsRtmpSourceTest, InitializeMakesNoOriginHub)
         // Create wrapper for shared pointer - this takes ownership
         SrsSharedPtr<SrsRtmpSource> wrapper(source);
 
-        // Test typical origin server scenario (not edge)
-        // get_vhost_is_edge returns false by default in MockAppConfig
+        // Test typical origin server scenario
         HELPER_EXPECT_SUCCESS(source->initialize(wrapper, &mock_req));
 
         // The hub manager makes the hub of the stream when it publishes, not the RTMP source.

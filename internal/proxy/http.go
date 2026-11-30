@@ -15,6 +15,7 @@ import (
 	stdSync "sync"
 	"time"
 
+	"srsx/internal/edge"
 	"srsx/internal/env"
 	"srsx/internal/errors"
 	"srsx/internal/lb"
@@ -94,6 +95,11 @@ type httpStreamProxyServer struct {
 	server              httpServer
 	gracefulQuitTimeout time.Duration
 	wg                  stdSync.WaitGroup
+	// The RTMP server that owns the edge hubs; Run takes them from it.
+	edgeHubsOf RTMPProxyServer
+	// Nil with the edge off.
+	edgeHubs         *edge.Hubs
+	edgeWriteTimeout time.Duration
 	// Tests replace these funcs; a fake newServer binds no real port.
 	shutdown     func(ctx context.Context) error
 	newServer    func(addr string) (httpServer, *http.ServeMux)
@@ -106,6 +112,7 @@ func NewHTTPStreamProxyServer(environment env.ProxyEnvironment, loadBalancer lb.
 		environment:         environment,
 		loadBalancer:        loadBalancer,
 		gracefulQuitTimeout: gracefulQuitTimeout,
+		edgeWriteTimeout:    edgeViewerWriteTimeout,
 	}
 
 	// Reads v.server at call time, since Run sets it later.
@@ -154,6 +161,11 @@ func (v *httpStreamProxyServer) Run(ctx context.Context) error {
 	server, mux := v.newServer(addr)
 	v.server = server
 	logger.Debug(ctx, "HTTP Stream server listen at %v", addr)
+
+	if rtmpServer, ok := v.edgeHubsOf.(*rtmpProxyServer); ok && rtmpServer.edgeHubs != nil {
+		v.edgeHubs = rtmpServer.edgeHubs
+		logger.Debug(ctx, "HTTP-FLV edge on, sharing the RTMP edge hubs")
+	}
 
 	go func() {
 		ctxParent := ctx
@@ -227,6 +239,12 @@ func (v *httpStreamProxyServer) Run(ctx context.Context) error {
 				} else {
 					stream.Initialize(ctx).(*hlsPlayStream).ServeHTTP(w, r)
 				}
+				return
+			}
+
+			// HTTP-TS keeps the pass-through with the edge on.
+			if v.edgeHubs != nil && strings.HasSuffix(r.URL.Path, ".flv") {
+				v.serveEdgeFLV(ctx, w, r)
 				return
 			}
 

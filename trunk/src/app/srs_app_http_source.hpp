@@ -27,7 +27,6 @@ class ISrsAppFactory;
 class ISrsClock;
 class SrsMediaPacket;
 class SrsHttpConsumer;
-class ISrsStreamViewerHandler;
 
 // The server implements it, to mount the HTTP stream when the HTTP source starts publishing.
 class ISrsHttpSourceHandler
@@ -65,8 +64,7 @@ public:
 };
 
 // The source of the HTTP stream players, fed by the RTMP source of the stream, whoever publishes it. It mounts the
-// HTTP stream while it publishes, and keeps the metadata, sequence headers and GOP for a new player. It tells the
-// viewer handler, if any, about each player.
+// HTTP stream while it publishes, and keeps the metadata, sequence headers and GOP for a new player.
 class SrsHttpSource : public ISrsHttpSource
 {
 // clang-format off
@@ -74,7 +72,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
     ISrsAppConfig *config_;
     ISrsHttpSourceHandler *handler_;
     ISrsClock *clk_;
-    ISrsStreamViewerHandler *viewer_handler_;
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
@@ -83,8 +80,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
     SrsRtmpJitterAlgorithm jitter_algorithm_;
     bool atc_;
     bool can_publish_;
-    // An edge publisher holds the source until it is done, so the cleanup keeps it.
-    bool edge_publishing_;
     srs_utime_t stream_die_at_;
     SrsGopCache *gop_cache_;
     SrsMetaCache *meta_;
@@ -96,7 +91,6 @@ public:
 
 public:
     virtual srs_error_t initialize(ISrsRequest *r);
-    virtual void set_viewer_handler(ISrsStreamViewerHandler *v);
     virtual bool stream_is_dead();
     virtual void update_auth(ISrsRequest *r);
     virtual void on_reuse();
@@ -104,10 +98,6 @@ public:
 public:
     virtual srs_error_t on_publish();
     virtual void on_unpublish();
-    // An edge publisher starts holding the source before its push connects to the origin, which yields, and stops
-    // when it is done, whether it published or not; the cleanup drops the idle source a delay after the stop.
-    virtual void on_edge_publish();
-    virtual void on_edge_unpublish();
     // The RTMP source parses the stream, so it tells which message is a sequence header and which repeats the last
     // one, for the HTTP players to get what the RTMP players get.
     virtual srs_error_t on_meta_data(SrsMediaPacket *shared_metadata, bool drop_for_reduce);
@@ -148,8 +138,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
     srs_mutex_t lock_;
     std::map<std::string, SrsSharedPtr<SrsHttpSource> > pool_;
     ISrsHourGlass *timer_;
-    // Not owned. Every HTTP source this manager makes tells it about its players.
-    ISrsStreamViewerHandler *viewer_handler_;
 
 public:
     SrsHttpSourceManager();
@@ -158,7 +146,6 @@ public:
 
 public:
     virtual srs_error_t initialize();
-    virtual void set_viewer_handler(ISrsStreamViewerHandler *v);
     virtual srs_error_t fetch_or_create(ISrsRequest *r, SrsSharedPtr<SrsHttpSource> &pps);
     virtual SrsSharedPtr<SrsHttpSource> fetch(ISrsRequest *r);
 

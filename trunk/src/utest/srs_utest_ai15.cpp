@@ -3600,11 +3600,6 @@ SrsConfDirective *MockAppConfigForRtmpConn::get_vhost(std::string vhost, bool tr
     return vhost_directive_;
 }
 
-bool MockAppConfigForRtmpConn::get_vhost_is_edge(std::string vhost)
-{
-    return false;
-}
-
 bool MockAppConfigForRtmpConn::get_vhost_origin_cluster(std::string vhost)
 {
     return origin_cluster_;
@@ -4443,7 +4438,6 @@ VOID TEST(SrsRtmpConnTest, NoOriginDrainsPlayerInput)
 // Mock config implementation for SrsRtmpConn::acquire_publish() testing
 MockAppConfigForAcquirePublish::MockAppConfigForAcquirePublish()
 {
-    edge_ = false;
     rtc_server_enabled_ = true;
     rtc_enabled_ = true;
     srt_enabled_ = true;
@@ -4485,11 +4479,6 @@ bool MockAppConfigForAcquirePublish::get_rtsp_enabled(std::string vhost)
     return rtsp_enabled_;
 }
 
-bool MockAppConfigForAcquirePublish::get_vhost_is_edge(std::string vhost)
-{
-    return edge_;
-}
-
 // An RTMP encoder publishes with WebRTC and SRT on. The stream publish token, taken before, already refuses it when
 // another protocol publishes the stream, so acquire_publish() checks only the RTMP source, and never fetches the
 // WebRTC or SRT source, even one that is busy.
@@ -4519,7 +4508,6 @@ VOID TEST(SrsRtmpConnTest, AcquirePublishChecksOnlyOwnSource)
         conn->info_->req_->vhost_ = "__defaultVhost__";
         conn->info_->req_->app_ = "live";
         conn->info_->req_->stream_ = "livestream";
-        conn->info_->edge_ = false;
 
         SrsSharedPtr<SrsRtmpSource> rtmp_source(new MockRtmpSource());
         mock_srt_sources->set_can_publish(false);
@@ -4749,7 +4737,6 @@ VOID TEST(SrsRtmpConnTest, AcquirePublishStreamBusyCheck)
         conn->info_->req_->vhost_ = "__defaultVhost__";
         conn->info_->req_->app_ = "live";
         conn->info_->req_->stream_ = "livestream";
-        conn->info_->edge_ = false;
 
         // Test the major use scenario: acquire_publish fails when RTMP stream is busy
         // Create mock RTMP source that does NOT allow publishing (stream is busy)
@@ -4801,7 +4788,6 @@ VOID TEST(SrsRtmpConnTest, HandlePublishMessageVideoSuccess)
 
         // Set connection type to FMLE publish (not Flash, so AMF commands are ignored)
         conn->info_->type_ = SrsRtmpConnFMLEPublish;
-        conn->info_->edge_ = false;
 
         // Create mock RTMP source
         SrsSharedPtr<SrsRtmpSource> source(new MockRtmpSource());

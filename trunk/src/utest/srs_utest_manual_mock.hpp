@@ -589,7 +589,6 @@ public:
     virtual std::string get_rtmps_ssl_key() { return ""; }
     virtual SrsConfDirective *get_vhost(std::string vhost, bool try_default_vhost = true) { return default_vhost_; }
     virtual bool get_vhost_enabled(std::string vhost) { return true; }
-    virtual bool get_debug_srs_upnode(std::string vhost) { return true; }
     virtual int get_out_ack_size(std::string vhost) { return 2500000; }
     virtual int get_in_ack_size(std::string vhost) { return 2500000; }
     virtual int get_chunk_size(std::string vhost) { return 60000; }
@@ -605,7 +604,6 @@ public:
     virtual srs_utime_t get_publish_kickoff_for_idle(std::string vhost) { return 0; }
     virtual bool get_vhost_origin_cluster(std::string vhost) { return false; }
     virtual std::vector<std::string> get_vhost_coworkers(std::string vhost) { return std::vector<std::string>(); }
-    virtual SrsConfDirective *get_vhost_edge_origin(std::string vhost) { return NULL; }
     virtual SrsConfDirective *get_vhost_on_connect(std::string vhost) { return NULL; }
     virtual SrsConfDirective *get_vhost_on_close(std::string vhost) { return NULL; }
     virtual SrsConfDirective *get_vhost_on_publish(std::string vhost) { return NULL; }
@@ -698,7 +696,6 @@ public:
     virtual bool get_rtc_server_merge_nalus() { return false; }
     virtual srs_utime_t get_rtc_pli_for_rtmp(std::string vhost) { return 6 * SRS_UTIME_SECONDS; }
     virtual int get_rtc_opus_bitrate(std::string vhost) { return 48000; }
-    virtual bool get_vhost_is_edge(std::string vhost) { return false; }
     virtual bool get_reduce_sequence_header(std::string vhost) { return false; }
     virtual bool get_parse_sps(std::string vhost) { return true; }
     // DVR methods
@@ -718,9 +715,6 @@ public:
     virtual bool get_vhost_http_remux_has_video(std::string vhost) { return true; }
     virtual bool get_vhost_http_remux_guess_has_av(std::string vhost) { return true; }
     virtual std::string get_vhost_http_remux_mount(std::string vhost) { return ""; }
-    virtual std::string get_vhost_edge_protocol(std::string vhost) { return "rtmp"; }
-    virtual bool get_vhost_edge_follow_client(std::string vhost) { return false; }
-    virtual std::string get_vhost_edge_transform_vhost(std::string vhost) { return ""; }
     // DASH methods
     virtual bool get_dash_enabled(std::string vhost) { return dash_enabled_; }
     virtual bool get_dash_enabled(SrsConfDirective *vhost) { return dash_enabled_; }

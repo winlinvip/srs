@@ -21,11 +21,6 @@ class ISrsHourGlassHandler;
 class ISrsBasicRtmpClient;
 class ISrsHttpClient;
 class ISrsFileReader;
-class ISrsFlvDecoder;
-class ISrsEdgeUpstream;
-class SrsPlayEdge;
-class ISrsPublishEdge;
-class ISrsHttpResponseReader;
 class ISrsRtspSendTrack;
 class ISrsRtspConnection;
 class SrsRtcTrackDescription;
@@ -82,12 +77,6 @@ public:
     virtual ISrsHourGlass *create_hourglass(const std::string &name, ISrsHourGlassHandler *handler, srs_utime_t interval) = 0;
     virtual ISrsBasicRtmpClient *create_rtmp_client(std::string url, srs_utime_t cto, srs_utime_t sto) = 0;
     virtual ISrsHttpClient *create_http_client() = 0;
-    virtual ISrsFileReader *create_http_file_reader(ISrsHttpResponseReader *r) = 0;
-    virtual ISrsFlvDecoder *create_flv_decoder() = 0;
-    virtual ISrsEdgeUpstream *create_edge_flv_upstream(std::string schema) = 0;
-    virtual ISrsEdgeUpstream *create_edge_rtmp_upstream(std::string redirect) = 0;
-    virtual SrsPlayEdge *create_play_edge() = 0;
-    virtual ISrsPublishEdge *create_publish_edge() = 0;
 #ifdef SRS_RTSP
     virtual ISrsRtspSendTrack *create_rtsp_audio_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc) = 0;
     virtual ISrsRtspSendTrack *create_rtsp_video_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc) = 0;
@@ -143,12 +132,6 @@ public:
     virtual ISrsHourGlass *create_hourglass(const std::string &name, ISrsHourGlassHandler *handler, srs_utime_t interval);
     virtual ISrsBasicRtmpClient *create_rtmp_client(std::string url, srs_utime_t cto, srs_utime_t sto);
     virtual ISrsHttpClient *create_http_client();
-    virtual ISrsFileReader *create_http_file_reader(ISrsHttpResponseReader *r);
-    virtual ISrsFlvDecoder *create_flv_decoder();
-    virtual ISrsEdgeUpstream *create_edge_flv_upstream(std::string schema);
-    virtual ISrsEdgeUpstream *create_edge_rtmp_upstream(std::string redirect);
-    virtual SrsPlayEdge *create_play_edge();
-    virtual ISrsPublishEdge *create_publish_edge();
 #ifdef SRS_RTSP
     virtual ISrsRtspSendTrack *create_rtsp_audio_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc);
     virtual ISrsRtspSendTrack *create_rtsp_video_send_track(ISrsRtspConnection *session, SrsRtcTrackDescription *track_desc);

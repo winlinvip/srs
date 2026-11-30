@@ -215,12 +215,6 @@ srs_error_t SrsGoApiRtcPlay::serve_http(ISrsHttpResponseWriter *w, ISrsHttpMessa
 
     bool server_enabled = config_->get_rtc_server_enabled();
     bool rtc_enabled = config_->get_rtc_enabled(ruc->req_->vhost_);
-    bool edge = config_->get_vhost_is_edge(ruc->req_->vhost_);
-
-    if (rtc_enabled && edge) {
-        rtc_enabled = false;
-        srs_warn("disable WebRTC for edge vhost=%s", ruc->req_->vhost_.c_str());
-    }
 
     if (server_enabled && !rtc_enabled) {
         srs_warn("RTC disabled in vhost %s", ruc->req_->vhost_.c_str());
@@ -238,11 +232,6 @@ srs_error_t SrsGoApiRtcPlay::serve_http(ISrsHttpResponseWriter *w, ISrsHttpMessa
 
     // See https://github.com/ossrs/srs/issues/2728
     bool rtmp_to_rtc = config_->get_rtc_from_rtmp(ruc->req_->vhost_);
-    if (rtmp_to_rtc && edge) {
-        rtmp_to_rtc = false;
-        srs_warn("disable RTMP to WebRTC for edge vhost=%s", ruc->req_->vhost_.c_str());
-    }
-
     if (!is_rtc_stream_active && !rtmp_to_rtc) {
         SrsSharedPtr<SrsRtmpSource> rtmp_source = rtmp_sources_->fetch(ruc->req_);
         if (rtmp_source.get() && !rtmp_source->inactive()) {
@@ -551,12 +540,6 @@ srs_error_t SrsGoApiRtcPublish::serve_http(ISrsHttpResponseWriter *w, ISrsHttpMe
 
     bool server_enabled = config_->get_rtc_server_enabled();
     bool rtc_enabled = config_->get_rtc_enabled(ruc->req_->vhost_);
-    bool edge = config_->get_vhost_is_edge(ruc->req_->vhost_);
-
-    if (rtc_enabled && edge) {
-        rtc_enabled = false;
-        srs_warn("disable WebRTC for edge vhost=%s", ruc->req_->vhost_.c_str());
-    }
 
     if (server_enabled && !rtc_enabled) {
         srs_warn("RTC disabled in vhost %s", ruc->req_->vhost_.c_str());

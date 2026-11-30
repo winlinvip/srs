@@ -71,14 +71,11 @@ srs_error_t SrsSimpleRtmpClient::connect_app()
     srs_assert(config_->get_stats_network() < (int)ips.size());
     SrsIPAddress *local_ip = ips[config_->get_stats_network()];
 
-    bool debug_srs_upnode = config_->get_debug_srs_upnode(req_->vhost_);
-
-    return do_connect_app(local_ip->ip_, debug_srs_upnode);
+    return do_connect_app(local_ip->ip_, true);
 }
 
 SrsClientInfo::SrsClientInfo()
 {
-    edge_ = false;
     req_ = new SrsRequest();
     res_ = new SrsResponse();
     type_ = SrsRtmpConnUnknown;
@@ -496,8 +493,6 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
               req->tcUrl_.c_str(), req->pageUrl_.c_str(), req->swfUrl_.c_str(), req->schema_.c_str(), req->vhost_.c_str(), req->port_,
               req->app_.c_str(), req->stream_.c_str(), req->param_.c_str(), (req->args_ ? "(obj)" : "null"));
 
-    info_->edge_ = config_->get_vhost_is_edge(req->vhost_);
-
     if ((err = security_->check(info_->type_, ip_, req)) != srs_success) {
         return srs_error_wrap(err, "rtmp: security check");
     }
@@ -530,8 +525,8 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
 
     bool enabled_cache = config_->get_gop_cache(req->vhost_);
     int gcmf = config_->get_gop_cache_max_frames(req->vhost_);
-    srs_trace("source url=%s, ip=%s, cache=%d/%d, is_edge=%d, source_id=%s/%s",
-              req->get_stream_url().c_str(), ip_.c_str(), enabled_cache, gcmf, info_->edge_, rtmp_source->source_id().c_str(),
+    srs_trace("source url=%s, ip=%s, cache=%d/%d, source_id=%s/%s",
+              req->get_stream_url().c_str(), ip_.c_str(), enabled_cache, gcmf, rtmp_source->source_id().c_str(),
               rtmp_source->pre_source_id().c_str());
     rtmp_source->set_cache(enabled_cache);
     rtmp_source->set_gop_cache_max_frames(gcmf);
@@ -626,7 +621,7 @@ srs_error_t SrsRtmpConn::playing(SrsSharedPtr<SrsRtmpSource> source)
     ISrsRequest *req = info_->req_;
 
     // An active origin is one that delivers the stream.
-    if (!info_->edge_ && config_->get_vhost_origin_cluster(req->vhost_) && source->inactive()) {
+    if (config_->get_vhost_origin_cluster(req->vhost_) && source->inactive()) {
         err = redirect_to_origin_cluster(source);
 
         // A redirect has read the client's answer. With no origin, the connection is closed right
@@ -1126,7 +1121,7 @@ srs_error_t SrsRtmpConn::process_play_control_msg(SrsRtmpConsumer *consumer, Srs
         return srs_error_new(ERROR_CONTROL_RTMP_CLOSE, "rtmp: close stream");
     }
 
-    // TODO: FIXME: response in right way, or forward in edge mode.
+    // TODO: FIXME: response in right way.
     SrsCallPacket *call = dynamic_cast<SrsCallPacket *>(pkt.get());
     if (call) {
         // A zero transaction id asks for no response.

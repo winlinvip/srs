@@ -7,7 +7,6 @@
 #include <srs_utest_ai45.hpp>
 
 #include <srs_app_dvr.hpp>
-#include <srs_app_edge.hpp>
 #include <srs_app_rtc_server.hpp>
 #include <srs_app_rtc_source.hpp>
 #include <srs_app_rtmp_conn.hpp>
@@ -37,7 +36,6 @@
 #include <srs_utest_ai41.hpp>
 #include <srs_utest_ai42.hpp>
 #include <srs_utest_ai44.hpp>
-#include <srs_utest_ai55.hpp>
 #include <srs_utest_manual_config.hpp>
 #include <srs_utest_manual_coworkers.hpp>
 #include <srs_utest_manual_kernel.hpp>
@@ -1106,7 +1104,7 @@ public:
 };
 
 // The stream an RTMP client plays or publishes. It publishes as SrsRtmpSource does, so an idle publisher is found,
-// and it can refuse a publisher's messages, as when the origin hub, a bridge or the edge's upstream fails.
+// and it can refuse a publisher's messages, as when the origin hub or a bridge fails.
 class RtmpConnUtestSource : public MockRtmpSourceForPublishMessage
 {
 public:
@@ -1184,8 +1182,6 @@ public:
     MockSrsConfig conf_;
     SrsStatistic stat_;
     RtmpConnUtestHooks hooks_;
-    // On an edge, the push of the source to the origin.
-    MockAppFactoryForEdgePuller pushes_;
     SrsOriginHubManager hubs_;
     MockRtmpSourceManager sources_;
     RtmpConnUtestSource *source_;
@@ -1311,7 +1307,6 @@ private:
 
         source_ = new RtmpConnUtestSource();
         source_->config_ = &conf_;
-        source_->app_factory_ = &pushes_;
         source_->origin_hubs_ = &hubs_;
         source_->rtc_sources_ = &rtc_sources_;
 #ifdef SRS_RTSP
@@ -2033,32 +2028,6 @@ VOID TEST(AppRtmpConnTest, InterruptPendingAtPublishToken_PublishRefused)
     EXPECT_EQ(0, c.rtmp_->start_fmle_publish_count_);
 }
 
-// An encoder publishes to an edge vhost that has WebRTC and RTMP to WebRTC on. The edge publishes the stream to its RTMP
-// source, as an origin does, whose bridge pushes it to the origin, with WebRTC off as edges do not serve it.
-VOID TEST(AppRtmpConnTest, PublisherOnEdgeWithRtc_PublishedWithoutRtc)
-{
-    srs_error_t err;
-
-    RtmpConnUtestClient c;
-    HELPER_ASSERT_SUCCESS(c.open("rtc_server { enabled on; listen 8000; } vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
-                                 "rtc { enabled on; rtmp_to_rtc on; } }",
-                                 SrsRtmpConnFMLEPublish));
-    HELPER_ASSERT_SUCCESS(c.start());
-    srs_usleep(1 * SRS_UTIME_MILLISECONDS);
-    EXPECT_TRUE(c.conn_->info_->edge_);
-
-    c.publish_audio(0);
-    srs_usleep(1 * SRS_UTIME_MILLISECONDS);
-    EXPECT_EQ(1, c.source_->on_audio_count_);
-    EXPECT_EQ(1, c.pushes_.nb_pushes_);
-
-    c.rtmp_->client_closes();
-    c.wait_done();
-    ASSERT_TRUE(c.done_);
-    EXPECT_EQ(1, c.pushes_.nb_push_stops_);
-    EXPECT_EQ(0, c.rtc_sources_.fetch_or_create_count_);
-}
-
 #ifdef SRS_RTSP
 // An encoder publishes to a vhost with RTSP and `rtmp_to_rtsp on`: the stream is bridged to its RTSP source while it
 // publishes, so RTSP players get it.
@@ -2144,7 +2113,7 @@ VOID TEST(AppRtmpConnTest, EncoderGoneBeforeUnpublishAnswer_EndsWithWriteError)
 }
 
 // The stream refuses what the encoder sends: an audio, video or aggregate message, or its metadata, as when HLS or a
-// bridge fails on the origin, or the edge's publish to the origin fails. The publish ends with that error.
+// bridge fails. The publish ends with that error.
 VOID TEST(AppRtmpConnTest, SourceRefusesPublisherMessage_PublishEnds)
 {
     srs_error_t err;
@@ -2245,35 +2214,6 @@ VOID TEST(AppRtmpConnTest, PlayerRedirectedInOriginCluster_EndsAsFinished)
     ASSERT_EQ(1, (int)c.rtmp_->redirect_urls_.size());
     EXPECT_NE(string::npos, c.rtmp_->redirect_urls_[0].find("192.168.1.11:19351")) << c.rtmp_->redirect_urls_[0];
     EXPECT_STREQ("client finished.", log.last_trace("client finished").c_str());
-}
-
-// An edge player joins while the edge stops pulling from the origin, as its last player just left. It is refused
-// with the edge's state; the on_stop pairs with its on_play.
-VOID TEST(AppRtmpConnTest, EdgePlayerJoinsWhileEdgeStops_Refused)
-{
-    srs_error_t err;
-
-    RtmpConnUtestClient c;
-    HELPER_ASSERT_SUCCESS(c.open(string("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } ") + rtmp_conn_utest_all_hooks + " }", SrsRtmpConnPlay));
-    MockSrsRequest req("__defaultVhost__", "live", "livestream");
-    SrsSharedPtr<SrsRtmpSource> source;
-    HELPER_ASSERT_SUCCESS(c.sources_.fetch_or_create(&req, source));
-
-    SrsEdgePuller puller;
-    puller.config_ = &c.conf_;
-    puller.rtmp_sources_ = &c.sources_;
-    c.source_->set_viewer_handler(&puller);
-    SrsPlayEdge *edge = new SrsPlayEdge();
-    HELPER_ASSERT_SUCCESS(edge->initialize(source, &req));
-    edge->state_ = SrsEdgeStateIngestStopping;
-    puller.edges_[req.get_stream_url()] = edge;
-
-    rtmp_conn_utest_expect(c.conn_->do_cycle(), ERROR_RTMP_EDGE_PLAY_STATE, "rtmp: create consumer");
-    EXPECT_STREQ("on_connect,on_play,on_stop,on_close", c.hooks_.called().c_str());
-    EXPECT_TRUE(c.source_->consumers_.empty());
-
-    edge->state_ = SrsEdgeStateInit;
-    c.source_->set_viewer_handler(NULL);
 }
 
 static void *rtmp_conn_utest_st_thread_create_out_of_memory(void *(*start)(void *arg), void *arg, int joinable, int stack_size)
@@ -5321,22 +5261,6 @@ VOID TEST(AppSrtConnTest, StreamIdWithUnknownModeOrNoResource_Refused)
         EXPECT_EQ(0, c.rtmp_sources_.fetch_or_create_count_);
         EXPECT_TRUE(c.token_free());
     }
-}
-
-// An SRT client of an edge vhost, which has SRT on: edges do not serve SRT, so the client is refused, and the operator
-// is warned with the vhost's name.
-VOID TEST(AppSrtConnTest, ClientOfEdgeVhost_Refused)
-{
-    srs_error_t err;
-
-    ListenerUtestLog log;
-    SrtConnUtestClient c;
-    HELPER_ASSERT_SUCCESS(c.open(srt_conn_utest_vhost("cluster { mode remote; origin 127.0.0.1:19350; }"), "#!::r=live/livestream,m=publish"));
-
-    rtmp_conn_utest_expect(c.run(), ERROR_SRT_CONN, "srt disabled, vhost=__defaultVhost__");
-    EXPECT_EQ(1, log.warns("disable SRT for edge vhost=__defaultVhost__"));
-    EXPECT_STREQ("", c.hooks_.called().c_str());
-    EXPECT_TRUE(c.token_free());
 }
 
 // An RTMP or WebRTC encoder already publishes the stream, and holds its publish token. An SRT encoder of the same

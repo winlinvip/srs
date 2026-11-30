@@ -33,7 +33,6 @@ class SrsForwarder;
 class ISrsRequest;
 class SrsStSocket;
 class SrsRtmpServer;
-class SrsEdgeProxyContext;
 class SrsMessageArray;
 class SrsNgExec;
 class SrsMessageHeader;
@@ -357,8 +356,7 @@ public:
     virtual srs_error_t on_forwarder_start(SrsForwarder *forwarder) = 0;
 };
 
-// The features that run only on an origin, such as DVR, HLS, forward and transcode; an
-// edge does not use them.
+// The features that run on an origin, such as DVR, HLS, forward and transcode.
 class SrsOriginHub : public ISrsReloadHandler, public ISrsOriginHub
 {
 // clang-format off
@@ -503,8 +501,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
     srs_mutex_t lock_;
     std::map<std::string, SrsSharedPtr<SrsRtmpSource> > pool_;
     ISrsHourGlass *timer_;
-    // Not owned. Every RTMP source this manager makes tells it about its players.
-    ISrsStreamViewerHandler *viewer_handler_;
 
 public:
     SrsRtmpSourceManager();
@@ -513,7 +509,6 @@ public:
 
 public:
     virtual srs_error_t initialize();
-    virtual void set_viewer_handler(ISrsStreamViewerHandler *v);
     virtual srs_error_t fetch_or_create(ISrsRequest *r, SrsSharedPtr<SrsRtmpSource> &pps);
 
 public:
@@ -620,13 +615,10 @@ SRS_DECLARE_PRIVATE: // clang-format on
 #endif
     ISrsHttpSourceManager *http_sources_;
     ISrsOriginHubManager *origin_hubs_;
-    // Not owned. Told about each RTMP player.
-    ISrsStreamViewerHandler *viewer_handler_;
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
-    // The publisher's context id, or on an edge, the edge ingest's. When it changes, such as
-    // on an edge reconnect, on_source_id_changed tells the consumers.
+    // The publisher's context id. When it changes, on_source_id_changed tells the consumers.
     SrsContextId source_id_;
     SrsContextId pre_source_id_;
     ISrsRequest *req_;
@@ -647,8 +639,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
     bool can_publish_;
-    // Whether the edge pull publishes the source, which a publisher of this server replaces.
-    bool published_by_pull_;
     // Dead means no publisher and no player.
     srs_utime_t stream_die_at_;
     // Idle means no player.
@@ -669,7 +659,6 @@ public:
 public:
     virtual srs_error_t initialize(SrsSharedPtr<SrsRtmpSource> wrapper, ISrsRequest *r);
     void set_bridge(ISrsRtmpBridge *v);
-    virtual void set_viewer_handler(ISrsStreamViewerHandler *v);
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
@@ -679,7 +668,6 @@ public:
     virtual srs_error_t on_source_id_changed(SrsContextId id);
     virtual SrsContextId source_id();
     virtual SrsContextId pre_source_id();
-    // On an edge, the source stays inactive until the stream is pulled from the origin.
     virtual bool inactive();
     virtual void update_auth(ISrsRequest *r);
 
@@ -728,7 +716,7 @@ public:
 
 // clang-format off
 SRS_DECLARE_PRIVATE: // clang-format on
-    srs_error_t on_player_start();
+    void on_player_start();
     void on_player_stop();
     // The players of this source and of the sources its bridge feeds.
     bool has_players();

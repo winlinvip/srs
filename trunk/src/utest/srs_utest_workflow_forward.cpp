@@ -118,7 +118,6 @@ VOID TEST(BasicWorkflowForwardTest, ForwardBackendFailureRollsBackPublishState)
     conn->info_->req_->vhost_ = req->vhost_;
     conn->info_->req_->app_ = req->app_;
     conn->info_->req_->stream_ = req->stream_;
-    conn->info_->edge_ = false;
 
     // Each attempt should reach the backend and fail with its original error. Most importantly,
     // the failed attempt must leave the RTMP source available for the next publisher.

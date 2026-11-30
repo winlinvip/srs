@@ -37,22 +37,17 @@ class ISrsStreamBridge;
 class SrsSrtFrameBuilder;
 class SrsSrtPacket;
 class ISrsAppFactory;
-class ISrsPublishEdge;
 class ISrsOriginHub;
 
 enum SrsStreamProtocol {
     SrsStreamProtocolRtmp = 0,
     SrsStreamProtocolSrt,
     SrsStreamProtocolRtc,
-    // The pull of an edge, which brings the stream of its origin to the edge's RTMP source.
-    SrsStreamProtocolEdgePull,
 };
 
 // The bridges a publisher's stream goes through, by its protocol and its vhost config. It only routes: the stream
 // publish token already admits one publisher per stream over any protocol. No bridge feeds the publisher's own
-// protocol, and an edge vhost converts nothing: it has the one to HTTP, which only remuxes the RTMP stream, and for an
-// RTMP publisher the one to its origin, never for the edge pull, whose stream comes from the origin. Only an origin has
-// the origin hub, which every publisher feeds through the RTMP source.
+// protocol. Every publisher feeds the origin hub through the RTMP source.
 class SrsBridgeSwitches
 {
 public:
@@ -62,8 +57,6 @@ public:
     bool srt_to_rtc_;
     bool rtc_to_rtmp_;
     bool rtmp_to_http_;
-    bool rtmp_to_origin_;
-    bool rtmp_to_hub_;
 
 public:
     SrsBridgeSwitches();
@@ -71,22 +64,6 @@ public:
 
 public:
     void initialize(ISrsAppConfig *config, SrsStreamProtocol publisher, std::string vhost);
-};
-
-// Told when a source gets a player and loses one, by a source whose stream must be brought to this server for its
-// players, such as the stream an edge pulls from its origin. Told too when a publisher of this server starts and stops
-// to publish the source, which then needs no stream brought for its players.
-class ISrsStreamViewerHandler
-{
-public:
-    ISrsStreamViewerHandler();
-    virtual ~ISrsStreamViewerHandler();
-
-public:
-    virtual srs_error_t on_viewer_start(ISrsRequest *r) = 0;
-    virtual void on_viewer_stop(ISrsRequest *r) = 0;
-    virtual srs_error_t on_local_publish(ISrsRequest *r) = 0;
-    virtual void on_local_unpublish(ISrsRequest *r) = 0;
 };
 
 class ISrsFrameTarget
@@ -121,8 +98,7 @@ public:
 
 // The RTMP source's one bridge, to WebRTC and RTSP by converting each frame, and to HTTP by passing the messages as they
 // are, since the HTTP stream is the RTMP stream in another container, with the flags and the GOP cache settings the
-// RTMP source parsed from the stream. On an edge, it pushes the messages to the origin as they are. On an origin, it feeds
-// the origin hub of the stream with the format the RTMP source parsed.
+// RTMP source parsed from the stream. It feeds the origin hub of the stream with the format the RTMP source parsed.
 class ISrsRtmpBridge
 {
 public:
@@ -161,7 +137,6 @@ SRS_DECLARE_PRIVATE: // clang-format on
     SrsSharedPtr<SrsRtspSource> rtsp_target_;
 #endif
     SrsSharedPtr<SrsHttpSource> http_target_;
-    ISrsPublishEdge *origin_target_;
     SrsSharedPtr<ISrsOriginHub> hub_target_;
 
 public:
@@ -175,8 +150,6 @@ public:
     void enable_rtmp2rtsp(SrsSharedPtr<SrsRtspSource> rtsp_source);
 #endif
     void enable_rtmp2http(SrsSharedPtr<SrsHttpSource> http_source);
-    // Takes the push to the origin, which this bridge frees.
-    void enable_rtmp2origin(ISrsPublishEdge *origin);
     void enable_rtmp2hub(SrsSharedPtr<ISrsOriginHub> hub);
 
 public:

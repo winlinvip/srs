@@ -19,7 +19,6 @@
 #include <srs_app_http_source.hpp>
 #include <srs_app_http_static.hpp>
 #include <srs_app_http_stream.hpp>
-#include <srs_app_edge.hpp>
 #include <srs_app_rtmp_conn.hpp>
 #include <srs_app_rtmp_source.hpp>
 #include <srs_app_security.hpp>
@@ -3499,7 +3498,7 @@ VOID TEST(AppHttpHooksTest, HlsNotifyUrlWithoutSchema_NotifyFails)
     EXPECT_TRUE(cdn.request_.empty()) << cdn.request_;
 }
 
-// An edge's player asks an origin of a cluster for a stream it does not have, so the origin asks its coworkers,
+// A player asks an origin of a cluster for a stream it does not have, so the origin asks its coworkers,
 // through the server's own HTTP hooks, which origin has it, and redirects the player there.
 class HooksUtestClusterOrigin
 {
@@ -4107,8 +4106,6 @@ public:
     SrsOriginHubManager origin_hubs_;
     SrsRtmpSourceManager sources_;
     SrsHttpSourceManager http_sources_;
-    MockAppFactoryForEdgePuller pulls_;
-    SrsEdgePuller puller_;
     SrsHttpServer *server_;
     HttpStreamUtestRequest req_;
 
@@ -4136,13 +4133,6 @@ public:
         _srs_http_sources = &http_sources_;
         _srs_origin_hubs = &origin_hubs_;
         _srs_stat = &stat_;
-
-        // On an edge vhost, the RTMP and HTTP players of a stream pull it by the edge puller.
-        puller_.config_ = &conf_;
-        puller_.rtmp_sources_ = &sources_;
-        puller_.app_factory_ = &pulls_;
-        sources_.set_viewer_handler(&puller_);
-        http_sources_.set_viewer_handler(&puller_);
     }
     virtual ~HttpStreamUtestServer()
     {
@@ -4187,8 +4177,8 @@ public:
     {
         return server_->http_mount(r);
     }
-    // The server unmounts an HTTP stream, as the source's on_unpublish asks it, or a stream that its player mounted, as
-    // on an edge, and the teardown starts.
+    // The server unmounts an HTTP stream, as the source's on_unpublish asks it, or a stream that its player mounted,
+    // and the teardown starts.
     void unmount(ISrsRequest *r)
     {
         server_->http_unmount(r);
@@ -4657,7 +4647,7 @@ VOID TEST(AppHttpStreamTest, FlvPlayerBeforeEncoder_HeaderGuessedFromFirstMedia)
     server.unpublish();
 }
 
-// The first HTTP player of a stream that is not mounted yet, as on an edge, is matched by the vhost's mount template,
+// The first HTTP player of a stream that is not mounted yet is matched by the vhost's mount template,
 // which mounts the stream. A request the template does not match is left to the static files: no extension, a vhost
 // that is disabled or has no http_remux, another extension than the mount's, a path shorter than the mount, or a longer
 // one when the mount has no [app]. A mounted stream is then matched by its own mount.
@@ -4855,7 +4845,7 @@ VOID TEST(AppHttpStreamTest, EncoderRepublishesDuringTeardown_RefusedThenPublish
 
 // The operator mounts http_remux with an extension SRS cannot remux to, such as .mp4. The config is accepted and the
 // stream is mounted when it is published, but its player is refused: the connection is closed with no reply, and the
-// stream API drops it. On an edge, a player of a stream that is not mounted yet is not matched by such a mount.
+// stream API drops it. A player of a stream that is not mounted yet is not matched by such a mount.
 VOID TEST(AppHttpStreamTest, MountWithUnsupportedExtension_PlayerRefused)
 {
     srs_error_t err;
@@ -4879,88 +4869,6 @@ VOID TEST(AppHttpStreamTest, MountWithUnsupportedExtension_PlayerRefused)
     EXPECT_TRUE(h->is_not_found());
 
     server.unpublish();
-}
-
-// The last player of an edge stream left, and the edge is stopping its pull from the origin, when a new HTTP-FLV player
-// arrives. The edge refuses the new player while it stops: its connection is closed with no reply, and the stream API
-// drops it.
-VOID TEST(AppHttpStreamTest, EdgePlayerWhileEdgeStopsPull_Refused)
-{
-    srs_error_t err;
-
-    HttpStreamUtestServer server;
-    HELPER_ASSERT_SUCCESS(server.start("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
-                                       "http_remux { enabled on; mount [vhost]/[app]/[stream].flv; } } "));
-
-    SrsSharedPtr<SrsRtmpSource> source = server.source();
-    SrsPlayEdge *edge = server.pulls_.create_play_edge();
-    HELPER_ASSERT_SUCCESS(edge->initialize(source, &server.req_));
-    edge->state_ = SrsEdgeStateIngestStopping;
-    server.puller_.edges_[server.req_.get_stream_url()] = edge;
-
-    if (true) {
-        HttpStreamUtestPlayer player(&server, "/live/livestream.flv");
-        string reply = player.play();
-        EXPECT_TRUE(reply.empty()) << reply;
-        EXPECT_TRUE(player.manager_.remove_called_);
-    }
-    EXPECT_TRUE(server.stat_.clients_.empty());
-    EXPECT_TRUE(source->consumers_.empty());
-
-    // The player's request mounted the stream, as an edge mounts on demand.
-    EXPECT_TRUE(server.mounted(server.req_.get_stream_url()) != NULL);
-    edge->state_ = SrsEdgeStateInit;
-    server.unmount(&server.req_);
-}
-
-// The socket of an HTTP player of an edge, which notes, each time it waits for the stream, how often the edge has
-// started and stopped its pull from the origin.
-class HttpStreamUtestEdgePlayerSocket : public HttpStreamUtestPlayerSocket
-{
-public:
-    MockAppFactoryForEdgePuller *pulls_;
-    int nb_starts_while_playing_;
-    int nb_stops_while_playing_;
-
-public:
-    HttpStreamUtestEdgePlayerSocket(HttpStreamUtestServer *server, MockAppFactoryForEdgePuller *pulls)
-        : HttpStreamUtestPlayerSocket(server)
-    {
-        pulls_ = pulls;
-        nb_starts_while_playing_ = -1;
-        nb_stops_while_playing_ = -1;
-    }
-    virtual bool on_wait(int n)
-    {
-        nb_starts_while_playing_ = pulls_->nb_starts_;
-        nb_stops_while_playing_ = pulls_->nb_stops_;
-        return n < 1;
-    }
-};
-
-// An HTTP-FLV player of an edge stream nobody plays yet: its request mounts the stream and the edge starts to pull it
-// from the origin while the player waits for it; when the player leaves, as the last player, the edge stops the pull.
-VOID TEST(AppHttpStreamTest, EdgeHttpPlayerStartsAndStopsPull)
-{
-    srs_error_t err;
-
-    HttpStreamUtestServer server;
-    HELPER_ASSERT_SUCCESS(server.start("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
-                                       "http_remux { enabled on; mount [vhost]/[app]/[stream].flv; } } "));
-
-    SrsSharedPtr<SrsRtmpSource> source = server.source();
-    HttpStreamUtestEdgePlayerSocket *io = new HttpStreamUtestEdgePlayerSocket(&server, &server.pulls_);
-    if (true) {
-        HttpStreamUtestPlayer player(&server, "/live/livestream.flv", io);
-        player.play();
-        EXPECT_EQ(1, io->nb_starts_while_playing_);
-        EXPECT_EQ(0, io->nb_stops_while_playing_);
-    }
-    EXPECT_EQ(1, server.pulls_.nb_starts_);
-    EXPECT_EQ(1, server.pulls_.nb_stops_);
-    EXPECT_FALSE(source->has_players());
-
-    server.unmount(&server.req_);
 }
 
 // The process is out of memory, so no coroutine can be created. The mount of a publish on a vhost with fast_cache

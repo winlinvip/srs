@@ -12,12 +12,10 @@
 */
 #include <srs_utest.hpp>
 
-#include <srs_app_edge.hpp>
 #include <srs_app_http_source.hpp>
 #include <srs_utest_ai53.hpp>
-#include <srs_utest_ai55.hpp>
 
-// The config of a vhost that remuxes its streams to HTTP, as http_remux turns it on, on an origin.
+// The config of a vhost that remuxes its streams to HTTP, as http_remux turns it on.
 class MockAppConfigForHttpSource : public MockAppConfigForStreamBridges
 {
 public:
@@ -80,7 +78,5 @@ public:
     virtual void set_cache(bool enabled);
     virtual void set_gop_cache_max_frames(int v);
 };
-
-// Replaces the pull of the source's play edge by the mock, which the edge then owns.
 
 #endif

@@ -160,40 +160,6 @@ static srs_error_t ohub_send_stream(SrsSharedPtr<SrsRtmpSource> &source)
     return err;
 }
 
-// On an origin, the RTMP source feeds the origin hub whoever publishes the stream: an RTMP publisher, or an SRT or
-// WebRTC publisher through the RTMP source.
-VOID TEST(OriginHubBridgeTest, SwitchesFeedHubOnOrigin)
-{
-    MockAppConfigForStreamBridges config;
-
-    SrsBridgeSwitches rtmp;
-    rtmp.initialize(&config, SrsStreamProtocolRtmp, "__defaultVhost__");
-    EXPECT_TRUE(rtmp.rtmp_to_hub_);
-
-    SrsBridgeSwitches srt;
-    srt.initialize(&config, SrsStreamProtocolSrt, "__defaultVhost__");
-    EXPECT_TRUE(srt.rtmp_to_hub_);
-
-    SrsBridgeSwitches rtc;
-    rtc.initialize(&config, SrsStreamProtocolRtc, "__defaultVhost__");
-    EXPECT_TRUE(rtc.rtmp_to_hub_);
-}
-
-// An edge has no origin hub: neither its RTMP publisher nor its pull from the origin feeds one.
-VOID TEST(OriginHubBridgeTest, SwitchesFeedNoHubOnEdge)
-{
-    MockAppConfigForStreamBridges config;
-    config.edge_ = true;
-
-    SrsBridgeSwitches rtmp;
-    rtmp.initialize(&config, SrsStreamProtocolRtmp, "__defaultVhost__");
-    EXPECT_FALSE(rtmp.rtmp_to_hub_);
-
-    SrsBridgeSwitches pull;
-    pull.initialize(&config, SrsStreamProtocolEdgePull, "__defaultVhost__");
-    EXPECT_FALSE(pull.rtmp_to_hub_);
-}
-
 // An RTMP publisher publishes the RTMP source, whose bridge publishes the hub of the stream and feeds it the metadata,
 // sequence headers and frames, with the format the RTMP source parsed, and unpublishes it when the publisher leaves.
 VOID TEST(OriginHubBridgeTest, RtmpPublisherFeedsHub)
@@ -269,40 +235,6 @@ VOID TEST(OriginHubBridgeTest, WhipPublisherFeedsHubThroughRtmpSource)
 
     s.unpublish();
     EXPECT_EQ(1, hub->nb_unpublishes_);
-}
-
-// On an edge, neither an RTMP publisher nor the pull from the origin makes or feeds a hub.
-VOID TEST(OriginHubBridgeTest, EdgeFeedsNoHub)
-{
-    srs_error_t err;
-
-    MockAppFactoryForOriginHubs factory;
-    SrsOriginHubManager hubs;
-    hubs.app_factory_ = &factory;
-
-    if (true) {
-        StreamBridgesUtestRtmpPublisher s;
-        s.config_.edge_ = true;
-        s.rtmp_.origin_hubs_ = &hubs;
-        HELPER_EXPECT_SUCCESS(s.connect());
-        HELPER_EXPECT_SUCCESS(s.publish());
-        HELPER_EXPECT_SUCCESS(ohub_send_stream(s.source_));
-        s.unpublish();
-    }
-
-    if (true) {
-        StreamBridgesUtestStream stream;
-        stream.config_.edge_ = true;
-        stream.rtmp_.origin_hubs_ = &hubs;
-        MockSrsRequest req("__defaultVhost__", "live", "livestream");
-        SrsSharedPtr<SrsRtmpSource> source;
-        HELPER_EXPECT_SUCCESS(stream.rtmp_.fetch_or_create(&req, source));
-        HELPER_EXPECT_SUCCESS(source->on_publish_by(SrsStreamProtocolEdgePull));
-        HELPER_EXPECT_SUCCESS(ohub_send_stream(source));
-        source->on_unpublish();
-    }
-
-    EXPECT_EQ(0, factory.nb_creates_);
 }
 
 // The RTMP source makes no hub of its own: the hub manager makes the hub when a publisher publishes the stream.

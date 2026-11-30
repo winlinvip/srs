@@ -174,7 +174,6 @@ VOID TEST(BasicWorkflowRtmp2RtcTest, ManuallyVerifyTypicalScenario)
         EXPECT_EQ(0, req->duration_);
         EXPECT_TRUE(NULL == req->args_);
         EXPECT_STREQ("rtmp", req->protocol_.c_str());
-        EXPECT_FALSE(conn->info_->edge_);
 
         // Bridge must be created.
         bridge = dynamic_cast<SrsRtmpBridge *>(mock_source->rtmp_bridge_);

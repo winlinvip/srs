@@ -156,7 +156,6 @@ srs_error_t SrsBufferCache::cycle()
         return srs_error_wrap(err, "http source create");
     }
 
-    // On an edge, creating the consumer starts pulling the stream from the origin.
     SrsHttpConsumer *consumer_raw = NULL;
     if ((err = http_source->create_consumer(consumer_raw)) != srs_success) {
         return srs_error_wrap(err, "create consumer");
@@ -741,7 +740,6 @@ srs_error_t SrsLiveStream::serve_http_impl(ISrsHttpResponseWriter *w, ISrsHttpMe
     if ((err = http_source->create_consumer(consumer_raw)) != srs_success) {
         return srs_error_wrap(err, "create consumer");
     }
-    // On an edge, freeing the last consumer stops the pull, which unpublishes the source and unmounts this stream.
     SrsUniquePtr<SrsHttpConsumer> consumer(consumer_raw);
 
     if (!entry_->enabled) {
@@ -1266,8 +1264,8 @@ srs_error_t SrsHttpStreamServer::dynamic_match(ISrsHttpMessage *request, ISrsHtt
             return err;
         }
 
-        // An origin mounts a stream when it is published. An edge pulls a stream only for a player,
-        // so the player's request mounts it here (the hstrs option, dropped in SRS 3 as always on).
+        // A stream is mounted when it is published, or here by a player that comes before its publisher
+        // (the hstrs option, dropped in SRS 3 as always on).
         entry = it->second;
 
         if (entry->is_flv()) {
@@ -1317,8 +1315,8 @@ srs_error_t SrsHttpStreamServer::dynamic_match(ISrsHttpMessage *request, ISrsHtt
     if (streamHandlers_.find(sid) != streamHandlers_.end()) {
         SrsLiveEntry *s_entry = streamHandlers_[sid];
         if (!s_entry->stream_->entry_->enabled) {
-            // The config is checked only for a disabled entry, since an edge mounts the stream to start
-            // its ingest even when the origin has no such stream.
+            // The config is checked only for a disabled entry, since a player mounts the stream even
+            // when it is not published.
             if (!config_->get_vhost_http_remux_enabled(r->vhost_)) {
                 return srs_error_new(ERROR_HTTP_DYNAMIC_MATCH, "stream disabled");
             }

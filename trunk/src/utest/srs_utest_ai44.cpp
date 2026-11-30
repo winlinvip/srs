@@ -2525,28 +2525,6 @@ VOID TEST(AppRtcApiTest, UnservableOffers_Refused400WithNoSession)
     EXPECT_EQ(2, w.server_.create_count_);
 }
 
-// An edge vhost pulls its streams from the origin by RTMP and cannot serve WebRTC, even with rtc and rtmp_to_rtc on,
-// so both a WHIP publisher and a WHEP player are refused.
-VOID TEST(AppRtcApiTest, EdgeVhost_WhipAndWhepRefused)
-{
-    srs_error_t err = srs_success;
-
-    RtcApiUtestWhip w;
-    HELPER_ASSERT_SUCCESS(w.initialize("vhost __defaultVhost__ { cluster { mode remote; origin 127.0.0.1:19350; } "
-                                       "rtc { enabled on; rtmp_to_rtc on; } } "));
-
-    string response = w.post(RTC_API_UTEST_WHIP, rtc_api_utest_offer("sendonly"));
-    EXPECT_TRUE(rtc_api_utest_status(response, 500)) << response;
-    EXPECT_TRUE(rtc_api_utest_code(response, ERROR_RTC_DISABLED)) << response;
-
-    response = w.post(RTC_API_UTEST_WHEP, rtc_api_utest_offer("recvonly"));
-    EXPECT_TRUE(rtc_api_utest_status(response, 500)) << response;
-    EXPECT_TRUE(rtc_api_utest_code(response, ERROR_RTC_DISABLED)) << response;
-
-    EXPECT_EQ(0, w.server_.create_count_);
-    EXPECT_EQ(0, (int)w.stat_.clients_.size());
-}
-
 // The RTC server is on, but this vhost has no rtc section: WebRTC clients of the vhost are refused both ways.
 VOID TEST(AppRtcApiTest, VhostWithoutRtc_WhipAndWhepRefused)
 {

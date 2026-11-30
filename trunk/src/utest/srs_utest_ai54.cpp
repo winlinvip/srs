@@ -140,8 +140,6 @@ public:
     MockAppConfigForHttpSource config_;
     MockRtmpSourcesForStreamBridges rtmp_;
     MockRtcSourcesForStreamBridges rtc_;
-    MockAppFactoryForEdgePuller pulls_;
-    SrsEdgePuller puller_;
     SrsHttpSourceManager http_;
     MockHttpSourceHandler handler_;
     MockSrsRequest req_;
@@ -153,13 +151,6 @@ public:
     {
         rtmp_.config_ = &config_;
         rtmp_.rtc_sources_ = &rtc_;
-
-        // On an edge vhost, the RTMP and HTTP players of the stream pull it by the edge puller.
-        puller_.config_ = &config_;
-        puller_.rtmp_sources_ = &rtmp_;
-        puller_.app_factory_ = &pulls_;
-        rtmp_.viewer_handler_ = &puller_;
-        http_.set_viewer_handler(&puller_);
     }
     virtual ~HttpSourceUtestStream()
     {
@@ -252,30 +243,24 @@ static string hsource_dump(ISrsMediaConsumer *consumer)
     return types;
 }
 
-// With http_remux on, the RTMP source feeds the HTTP source whoever publishes, on an origin or an edge, since an HTTP
-// player plays the RTMP stream: an HTTP stream is no conversion, and an edge serves its HTTP players too.
+// With http_remux on, the RTMP source feeds the HTTP source whoever publishes, since an HTTP player plays the RTMP
+// stream: an HTTP stream is no conversion.
 VOID TEST(HttpSourceTest, TableFeedsHttpWhereHttpRemuxIsOn)
 {
     MockAppConfigForHttpSource config;
     SrsStreamProtocol protocols[] = {SrsStreamProtocolRtmp, SrsStreamProtocolSrt, SrsStreamProtocolRtc};
 
-    for (int edge = 0; edge < 2; edge++) {
-        config.edge_ = (edge == 1);
-        for (int i = 0; i < 3; i++) {
-            SrsBridgeSwitches switches;
-            switches.initialize(&config, protocols[i], "__defaultVhost__");
-            EXPECT_TRUE(switches.rtmp_to_http_) << "protocol " << i << ", edge " << edge;
-        }
+    for (int i = 0; i < 3; i++) {
+        SrsBridgeSwitches switches;
+        switches.initialize(&config, protocols[i], "__defaultVhost__");
+        EXPECT_TRUE(switches.rtmp_to_http_) << "protocol " << i;
     }
 
     config.http_remux_ = false;
-    for (int edge = 0; edge < 2; edge++) {
-        config.edge_ = (edge == 1);
-        for (int i = 0; i < 3; i++) {
-            SrsBridgeSwitches switches;
-            switches.initialize(&config, protocols[i], "__defaultVhost__");
-            EXPECT_FALSE(switches.rtmp_to_http_) << "protocol " << i << ", edge " << edge;
-        }
+    for (int i = 0; i < 3; i++) {
+        SrsBridgeSwitches switches;
+        switches.initialize(&config, protocols[i], "__defaultVhost__");
+        EXPECT_FALSE(switches.rtmp_to_http_) << "protocol " << i;
     }
 }
 
@@ -463,119 +448,6 @@ VOID TEST(HttpSourceTest, IdleHttpSourceCleanedUp)
     s.http_source_->stream_die_at_ = 0;
     HELPER_EXPECT_SUCCESS(s.http_.notify(0, 0, 0));
     EXPECT_TRUE(s.http_.fetch(&s.req_).get() == NULL);
-}
-
-// On an edge, the stream is pulled from the origin only while someone plays it. The first HTTP player starts the pull,
-// a second one joins it, and the pull stops when the last one leaves; the next player starts it again.
-VOID TEST(HttpSourceTest, EdgePullFollowsHttpPlayers)
-{
-    srs_error_t err;
-
-    HttpSourceUtestStream s;
-    s.config_.edge_ = true;
-    HELPER_EXPECT_SUCCESS(s.initialize());
-
-    SrsHttpConsumer *first = NULL;
-    HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(first));
-    EXPECT_EQ(1, s.pulls_.nb_starts_);
-    EXPECT_EQ(0, s.pulls_.nb_stops_);
-
-    SrsHttpConsumer *second = NULL;
-    HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(second));
-    EXPECT_EQ(1, s.pulls_.nb_starts_);
-
-    srs_freep(first);
-    EXPECT_EQ(0, s.pulls_.nb_stops_);
-    EXPECT_TRUE(s.rtmp_source_->has_players());
-
-    srs_freep(second);
-    EXPECT_EQ(1, s.pulls_.nb_stops_);
-    EXPECT_FALSE(s.rtmp_source_->has_players());
-
-    SrsHttpConsumer *next = NULL;
-    HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(next));
-    EXPECT_EQ(2, s.pulls_.nb_starts_);
-    srs_freep(next);
-    EXPECT_EQ(2, s.pulls_.nb_stops_);
-}
-
-// RTMP and HTTP players of an edge stream share one pull: whichever comes first starts it, and it stops only when the
-// last player leaves, whichever protocol that one plays.
-VOID TEST(HttpSourceTest, EdgePullSharedByRtmpAndHttpPlayers)
-{
-    srs_error_t err;
-
-    HttpSourceUtestStream s;
-    s.config_.edge_ = true;
-    HELPER_EXPECT_SUCCESS(s.initialize());
-
-    // An HTTP player first, then an RTMP player; the HTTP player leaves first.
-    if (true) {
-        SrsHttpConsumer *http = NULL;
-        HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(http));
-        EXPECT_EQ(1, s.pulls_.nb_starts_);
-
-        SrsRtmpConsumer *rtmp_raw = NULL;
-        HELPER_EXPECT_SUCCESS(s.rtmp_source_->create_consumer(rtmp_raw));
-        SrsUniquePtr<SrsRtmpConsumer> rtmp(rtmp_raw);
-        EXPECT_EQ(1, s.pulls_.nb_starts_);
-
-        srs_freep(http);
-        EXPECT_EQ(0, s.pulls_.nb_stops_);
-    }
-    EXPECT_EQ(1, s.pulls_.nb_stops_);
-
-    // An RTMP player first, then an HTTP player; the RTMP player leaves first.
-    if (true) {
-        SrsRtmpConsumer *rtmp = NULL;
-        HELPER_EXPECT_SUCCESS(s.rtmp_source_->create_consumer(rtmp));
-        EXPECT_EQ(2, s.pulls_.nb_starts_);
-
-        SrsHttpConsumer *http = NULL;
-        HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(http));
-        EXPECT_EQ(2, s.pulls_.nb_starts_);
-
-        srs_freep(rtmp);
-        EXPECT_EQ(1, s.pulls_.nb_stops_);
-
-        srs_freep(http);
-        EXPECT_EQ(2, s.pulls_.nb_stops_);
-    }
-    EXPECT_FALSE(s.rtmp_source_->has_players());
-}
-
-// An HTTP player on an edge waits for the pull, so its RTMP source stays while it waits, before the pull publishes.
-VOID TEST(HttpSourceTest, EdgeRtmpSourceStaysForWaitingHttpPlayer)
-{
-    srs_error_t err;
-
-    HttpSourceUtestStream s;
-    s.config_.edge_ = true;
-    HELPER_EXPECT_SUCCESS(s.initialize());
-
-    SrsHttpConsumer *consumer = NULL;
-    HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(consumer));
-    s.rtmp_source_->stream_die_at_ = 0;
-    EXPECT_FALSE(s.rtmp_source_->stream_is_dead());
-
-    srs_freep(consumer);
-    s.rtmp_source_->stream_die_at_ = 0;
-    EXPECT_TRUE(s.rtmp_source_->stream_is_dead());
-}
-
-// An origin has no pull: the viewer handler of its HTTP source does nothing for its players.
-VOID TEST(HttpSourceTest, OriginHttpPlayersPullNothing)
-{
-    srs_error_t err;
-
-    HttpSourceUtestStream s;
-    HELPER_EXPECT_SUCCESS(s.initialize());
-
-    SrsHttpConsumer *consumer = NULL;
-    HELPER_EXPECT_SUCCESS(s.http_source_->create_consumer(consumer));
-    srs_freep(consumer);
-    EXPECT_EQ(0, s.pulls_.nb_starts_);
-    EXPECT_EQ(0, s.pulls_.nb_stops_);
 }
 
 // An encoder publishes with reduce_sequence_header and sends its metadata again, a new AAC sequence header, and the

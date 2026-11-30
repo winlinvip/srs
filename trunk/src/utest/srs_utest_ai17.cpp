@@ -2966,7 +2966,6 @@ MockAppConfigForRtcPlay::MockAppConfigForRtcPlay()
     dtls_version_ = "auto";
     rtc_server_enabled_ = true;
     rtc_enabled_ = true;
-    vhost_is_edge_ = false;
     rtc_from_rtmp_ = false;
     http_hooks_enabled_ = false;
     on_play_directive_ = NULL;
@@ -2995,11 +2994,6 @@ bool MockAppConfigForRtcPlay::get_rtc_server_enabled()
 bool MockAppConfigForRtcPlay::get_rtc_enabled(std::string vhost)
 {
     return rtc_enabled_;
-}
-
-bool MockAppConfigForRtcPlay::get_vhost_is_edge(std::string vhost)
-{
-    return vhost_is_edge_;
 }
 
 bool MockAppConfigForRtcPlay::get_rtc_from_rtmp(std::string vhost)
@@ -3940,7 +3934,7 @@ VOID TEST(RtcApiNackTest, ServeHttpSuccess)
 // This test covers the complete RTC play flow:
 // 1. Check remote SDP is valid (BUNDLE policy, has media descriptions, rtcp-mux enabled)
 // 2. Configure local SDP with DTLS role and version from config
-// 3. Verify RTC server and vhost are enabled (not edge)
+// 3. Verify RTC server and vhost are enabled
 // 4. Check if RTC stream is active or RTMP-to-RTC is enabled
 // 5. Perform security check
 // 6. Call HTTP hooks on_play
@@ -3960,7 +3954,6 @@ VOID TEST(GoApiRtcPlayTest, ServeHttpSuccess)
     SrsUniquePtr<MockAppConfigForRtcPlay> mock_config(new MockAppConfigForRtcPlay());
     mock_config->rtc_server_enabled_ = true;
     mock_config->rtc_enabled_ = true;
-    mock_config->vhost_is_edge_ = false;
     mock_config->rtc_from_rtmp_ = false;
     mock_config->http_hooks_enabled_ = false;
 
@@ -4073,7 +4066,6 @@ VOID TEST(GoApiRtcPublishTest, ServeHttpSuccess)
     SrsUniquePtr<MockAppConfigForRtcPlay> mock_config(new MockAppConfigForRtcPlay());
     mock_config->rtc_server_enabled_ = true;
     mock_config->rtc_enabled_ = true;
-    mock_config->vhost_is_edge_ = false;
     mock_config->dtls_role_ = "passive";
     mock_config->dtls_version_ = "auto";
 

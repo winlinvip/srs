@@ -4,7 +4,7 @@ Use this reference after `skills/internal-codemap-for-srs/SKILL.md` routes a tas
 
 ## C++ Media Server Code
 
-The C++ media server (`trunk/src/`) serves as both origin server and edge server. It uses the ST (State Threads) coroutine library and is the full-featured server with all SRS capabilities.
+The C++ media server (`trunk/src/`) serves as the origin server; the edge is the edge mode of the Go proxy (`references/go-server.md`). It uses the ST (State Threads) coroutine library and is the full-featured server with all SRS capabilities.
 
 `main/` — Entry point:
 - `main_server` — The `main()` function, starts the server
@@ -107,7 +107,7 @@ Server core:
 
 RTMP:
 - `app_rtmp_conn` — RTMP client connection lifecycle (publish, play)
-- `app_rtmp_source` — RTMP source (`SrsRtmpSource`): RTMP consumers, GOP and metadata cache, edge; installs its outgoing bridges on publish and feeds the HTTP source; the origin hubs (`SrsOriginHub`, `SrsOriginHubManager`)
+- `app_rtmp_source` — RTMP source (`SrsRtmpSource`): RTMP consumers, GOP and metadata cache; installs its outgoing bridges on publish and feeds the HTTP source; the origin hubs (`SrsOriginHub`, `SrsOriginHubManager`)
 
 HTTP:
 - `app_http_api` — HTTP API endpoints (/api/v1/...)
@@ -148,8 +148,7 @@ HLS/DASH:
 DVR:
 - `app_dvr` — DVR recording (FLV/MP4 to disk)
 
-Edge/Forward/Bridge:
-- `app_edge` — Edge mode: `SrsEdgePuller` pulls a stream from the origin for its players of every protocol; `SrsPublishEdge` pushes an edge publisher's stream to the origin as a target of the RTMP source's bridge
+Forward/Bridge:
 - `app_forward` — Forward: push stream to another RTMP server; restarts from live at a keyframe after each connect or queue overflow, and reports its state to `app_statistic`
 - `app_stream_bridge` — Bridges between sources (RTMP↔RTC↔SRT, RTMP→RTSP) and their switches `SrsBridgeSwitches`
 
@@ -179,10 +178,9 @@ A stream has one source per protocol: its players read from it and its publisher
 
 - **Sources** — `SrsRtmpSource`, `SrsHttpSource`, `SrsRtcSource`, `SrsSrtSource`, `SrsRtspSource`, each in its `app_*_source` file with a manager.
 - **Bridges** — in `app_stream_bridge`: `SrsSrtBridge` and `SrsRtcBridge` feed the RTMP source; `SrsRtmpBridge` feeds WebRTC, RTSP, HTTP and the origin hub from the RTMP source.
-- **Switches** — `SrsBridgeSwitches` says which bridges a publisher's stream goes through, from the vhost config; an edge runs only the HTTP one and, for an RTMP publisher, the one to the origin.
+- **Switches** — `SrsBridgeSwitches` says which bridges a publisher's stream goes through, from the vhost config.
 - **Players** — a player reads only its own protocol's source. The RTMP source asks its bridge whether the sources it feeds have players, such as for `publish.kickoff_for_idle`.
-- **Edge** — the sources know nothing of the edge. The RTMP and HTTP sources know only `ISrsStreamViewerHandler`; the server hands their managers one `SrsEdgePuller`, whose `SrsPlayEdge` per stream publishes the pulled stream to the RTMP source while it has players, on an edge vhost only. An edge publisher publishes the RTMP source, whose bridge pushes it to the origin; it replaces the pull while it publishes, which `SrsEdgePuller` learns by `on_local_publish`.
-- **Origin hub** — HLS, DVR, DASH, forward and transcode hang on the origin hub of the stream, which `SrsOriginHubManager` keeps per stream and the RTMP source's bridge feeds on an origin. A republish gets the same hub, which outlives the RTMP source by its cleanup delay.
+- **Origin hub** — HLS, DVR, DASH, forward and transcode hang on the origin hub of the stream, which `SrsOriginHubManager` keeps per stream and the RTMP source's bridge feeds. A republish gets the same hub, which outlives the RTMP source by its cleanup delay.
 
 **File naming convention:** All C++ source files use `srs_{module}_{topic}.cpp/.hpp` — e.g. `srs_app_rtmp_conn.cpp`, `srs_protocol_amf0.hpp`, `srs_kernel_flv.cpp`.
 
@@ -192,7 +190,7 @@ Config (`trunk/conf/`) is only for the C++ media server. The Go proxy server doe
 
 - `srs.conf` — Default config
 - `full.conf` — Full reference config with all options documented
-- Feature-specific configs: `rtc.conf`, `srt.conf`, `hls.conf`, `dvr.*.conf`, `edge.conf`, `forward.*.conf`, `gb28181.conf`, `dash.conf`, etc.
+- Feature-specific configs: `rtc.conf`, `srt.conf`, `hls.conf`, `dvr.*.conf`, `forward.*.conf`, `gb28181.conf`, `dash.conf`, etc.
 
 ## Build
 

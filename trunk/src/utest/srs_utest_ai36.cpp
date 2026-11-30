@@ -8,7 +8,6 @@
 #include <srs_app_config.hpp>
 #include <srs_app_dash.hpp>
 #include <srs_app_dvr.hpp>
-#include <srs_app_edge.hpp>
 #include <srs_app_factory.hpp>
 #include <srs_app_ffmpeg.hpp>
 #include <srs_app_coworkers.hpp>
@@ -638,14 +637,6 @@ VOID TEST(AppFactoryTest, CreatesRealClasses)
     if (true) {
         SrsUniquePtr<ISrsHttpClient> o(factory.create_http_client());
         EXPECT_TRUE(dynamic_cast<SrsHttpClient *>(o.get()) != NULL);
-    }
-    if (true) {
-        SrsUniquePtr<ISrsFileReader> o(factory.create_http_file_reader(NULL));
-        EXPECT_TRUE(dynamic_cast<SrsHttpFileReader *>(o.get()) != NULL);
-    }
-    if (true) {
-        SrsUniquePtr<ISrsFlvDecoder> o(factory.create_flv_decoder());
-        EXPECT_TRUE(dynamic_cast<SrsFlvDecoder *>(o.get()) != NULL);
     }
     if (true) {
         SrsUniquePtr<ISrsMp4Encoder> o(factory.create_mp4_encoder());
@@ -1629,8 +1620,8 @@ static SrsRtmpCommonMessage *ai36_rtmp_message(int type)
     return msg;
 }
 
-// A publisher feeds every message to the source, on an edge as on an origin: aggregates and metadata too.
-VOID TEST(RtmpConnPublishMessageTest, PublisherFeedsSourceOnEdgeAndOrigin)
+// A publisher feeds every message to the source: aggregates and metadata too.
+VOID TEST(RtmpConnPublishMessageTest, PublisherFeedsSource)
 {
     srs_error_t err;
 
@@ -1646,19 +1637,10 @@ VOID TEST(RtmpConnPublishMessageTest, PublisherFeedsSourceOnEdgeAndOrigin)
     MockRtmpSourceForPublishMessage *mock = new MockRtmpSourceForPublishMessage();
     SrsSharedPtr<SrsRtmpSource> source(mock);
 
-    // An edge feeds an aggregate to the source as an origin does; the source's bridge pushes it to the origin.
     if (true) {
-        conn->info_->edge_ = true;
         SrsUniquePtr<SrsRtmpCommonMessage> msg(ai36_rtmp_message(RTMP_MSG_AggregateMessage));
         HELPER_EXPECT_SUCCESS(conn->process_publish_message(source, msg.get()));
         EXPECT_EQ(1, mock->on_aggregate_count_);
-        conn->info_->edge_ = false;
-    }
-
-    if (true) {
-        SrsUniquePtr<SrsRtmpCommonMessage> msg(ai36_rtmp_message(RTMP_MSG_AggregateMessage));
-        HELPER_EXPECT_SUCCESS(conn->process_publish_message(source, msg.get()));
-        EXPECT_EQ(2, mock->on_aggregate_count_);
     }
 
     // The metadata goes to the source.

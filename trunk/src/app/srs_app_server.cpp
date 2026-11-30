@@ -20,7 +20,6 @@ using namespace std;
 #include <srs_app_circuit_breaker.hpp>
 #include <srs_app_config.hpp>
 #include <srs_app_coworkers.hpp>
-#include <srs_app_edge.hpp>
 #include <srs_app_heartbeat.hpp>
 #include <srs_app_http_api.hpp>
 #include <srs_app_http_conn.hpp>
@@ -106,11 +105,6 @@ srs_error_t srs_global_initialize()
     _srs_http_sources->assemble();
     _srs_origin_hubs = new SrsOriginHubManager();
     _srs_origin_hubs->assemble();
-
-    // The sources know only the viewer handler; the edge pulls a stream for their players.
-    SrsEdgePuller *puller = new SrsEdgePuller();
-    _srs_rtmp_sources->set_viewer_handler(puller);
-    _srs_http_sources->set_viewer_handler(puller);
 
     _srs_circuit_breaker = new SrsCircuitBreaker();
 

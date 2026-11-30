@@ -13,7 +13,6 @@ using namespace std;
 #include <srs_app_config.hpp>
 #include <srs_app_dash.hpp>
 #include <srs_app_dvr.hpp>
-#include <srs_app_edge.hpp>
 #include <srs_app_encoder.hpp>
 #include <srs_app_factory.hpp>
 #include <srs_app_forward.hpp>
@@ -1631,7 +1630,6 @@ SrsRtmpSourceManager::SrsRtmpSourceManager()
 {
     lock_ = srs_mutex_new();
     timer_ = NULL;
-    viewer_handler_ = NULL;
 
     app_factory_ = _srs_app_factory;
     stream_publish_tokens_ = _srs_stream_publish_tokens;
@@ -1646,7 +1644,6 @@ SrsRtmpSourceManager::~SrsRtmpSourceManager()
 {
     srs_mutex_destroy(lock_);
     srs_freep(timer_);
-    viewer_handler_ = NULL;
 
     app_factory_ = NULL;
     stream_publish_tokens_ = NULL;
@@ -1655,11 +1652,6 @@ SrsRtmpSourceManager::~SrsRtmpSourceManager()
 srs_error_t SrsRtmpSourceManager::initialize()
 {
     return setup_ticks();
-}
-
-void SrsRtmpSourceManager::set_viewer_handler(ISrsStreamViewerHandler *v)
-{
-    viewer_handler_ = v;
 }
 
 srs_error_t SrsRtmpSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<SrsRtmpSource> &pps)
@@ -1681,7 +1673,6 @@ srs_error_t SrsRtmpSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<S
             pps = source;
         } else {
             SrsSharedPtr<SrsRtmpSource> source = app_factory_->create_rtmp_source();
-            source->set_viewer_handler(viewer_handler_);
             srs_trace("new rtmp source, stream_url=%s, dead=%d", stream_url.c_str(), source->stream_is_dead());
             pps = source;
 
@@ -1946,12 +1937,10 @@ SrsRtmpSource::SrsRtmpSource()
     mix_queue_ = new SrsMixQueue();
 
     can_publish_ = true;
-    published_by_pull_ = false;
     stream_die_at_ = 0;
     publisher_idle_at_ = 0;
 
     rtmp_bridge_ = NULL;
-    viewer_handler_ = NULL;
 
     gop_cache_ = new SrsGopCache();
     meta_ = new SrsMetaCache();
@@ -2016,7 +2005,6 @@ SrsRtmpSource::~SrsRtmpSource()
 #endif
     http_sources_ = NULL;
     origin_hubs_ = NULL;
-    viewer_handler_ = NULL;
 }
 
 void SrsRtmpSource::dispose()
@@ -2106,11 +2094,6 @@ void SrsRtmpSource::set_bridge(ISrsRtmpBridge *v)
     rtmp_bridge_ = v;
 }
 
-void SrsRtmpSource::set_viewer_handler(ISrsStreamViewerHandler *v)
-{
-    viewer_handler_ = v;
-}
-
 srs_error_t SrsRtmpSource::create_bridge(SrsStreamProtocol publisher)
 {
     srs_error_t err = srs_success;
@@ -2152,26 +2135,12 @@ srs_error_t SrsRtmpSource::create_bridge(SrsStreamProtocol publisher)
         bridge->enable_rtmp2http(http);
     }
 
-    if (switches.rtmp_to_origin_) {
-        ISrsPublishEdge *origin = app_factory_->create_publish_edge();
-        origin->set_queue_size(config_->get_queue_length(req_->vhost_));
-        bridge->enable_rtmp2origin(origin);
-    }
-
-    if (switches.rtmp_to_hub_) {
-        SrsSharedPtr<ISrsOriginHub> hub;
-        if ((err = origin_hubs_->fetch_or_create(req_, hub)) != srs_success) {
-            srs_freep(bridge);
-            return srs_error_wrap(err, "create origin hub");
-        }
-        bridge->enable_rtmp2hub(hub);
-    }
-
-    if (bridge->empty()) {
+    SrsSharedPtr<ISrsOriginHub> hub;
+    if ((err = origin_hubs_->fetch_or_create(req_, hub)) != srs_success) {
         srs_freep(bridge);
-        set_bridge(NULL);
-        return err;
+        return srs_error_wrap(err, "create origin hub");
     }
+    bridge->enable_rtmp2hub(hub);
 
     if ((err = bridge->initialize(req_)) != srs_success) {
         srs_freep(bridge);
@@ -2229,7 +2198,7 @@ void SrsRtmpSource::update_auth(ISrsRequest *r)
 
 bool SrsRtmpSource::can_publish()
 {
-    return can_publish_ || published_by_pull_;
+    return can_publish_;
 }
 
 srs_error_t SrsRtmpSource::on_meta_data(SrsRtmpCommonMessage *msg, SrsOnMetaDataPacket *metadata)
@@ -2291,7 +2260,7 @@ srs_error_t SrsRtmpSource::on_audio(SrsRtmpCommonMessage *shared_audio)
     }
     last_packet_time_ = shared_audio->header_.timestamp_;
 
-    // Drop the empty audio, as an edge pulling HTTP-FLV may get from its origin, like the protocol and on_video do.
+    // Drop the empty audio, like the protocol and on_video do.
     if (shared_audio->size() <= 0) {
         srs_warn("drop empty audio");
         return srs_success;
@@ -2597,20 +2566,11 @@ srs_error_t SrsRtmpSource::do_publish(SrsStreamProtocol publisher)
 
     srs_assert(req_);
 
-    bool pull = publisher == SrsStreamProtocolEdgePull;
-    if (!pull && viewer_handler_ && (err = viewer_handler_->on_local_publish(req_)) != srs_success) {
-        return srs_error_wrap(err, "local publish");
-    }
-    if (published_by_pull_) {
-        return srs_error_new(ERROR_SYSTEM_STREAM_BUSY, "rtmp stream %s busy", req_->get_stream_url().c_str());
-    }
-
     if ((err = create_bridge(publisher)) != srs_success) {
         return srs_error_wrap(err, "create bridge");
     }
 
     can_publish_ = false;
-    published_by_pull_ = pull;
 
     if ((err = on_source_id_changed(_srs_context->get_id())) != srs_success) {
         return srs_error_wrap(err, "source id change");
@@ -2682,21 +2642,13 @@ void SrsRtmpSource::on_unpublish()
     // Set it only after every handler is done, especially the HTTP stream that unmounts its path,
     // since the handlers may switch coroutines.
     can_publish_ = true;
-
-    bool local = !published_by_pull_;
-    published_by_pull_ = false;
-    if (local && viewer_handler_) {
-        viewer_handler_->on_local_unpublish(req_);
-    }
 }
 
 srs_error_t SrsRtmpSource::create_consumer(SrsRtmpConsumer *&consumer)
 {
     srs_error_t err = srs_success;
 
-    if ((err = on_player_start()) != srs_success) {
-        return err;
-    }
+    on_player_start();
 
     consumer = new SrsRtmpConsumer(this);
     consumers_.push_back(consumer);
@@ -2778,26 +2730,14 @@ SrsRtmpJitterAlgorithm SrsRtmpSource::jitter()
     return jitter_algorithm_;
 }
 
-srs_error_t SrsRtmpSource::on_player_start()
+void SrsRtmpSource::on_player_start()
 {
-    srs_error_t err = srs_success;
-
-    if (viewer_handler_ && (err = viewer_handler_->on_viewer_start(req_)) != srs_success) {
-        return srs_error_wrap(err, "viewer start");
-    }
-
     stream_die_at_ = 0;
     publisher_idle_at_ = 0;
-
-    return err;
 }
 
 void SrsRtmpSource::on_player_stop()
 {
-    if (viewer_handler_) {
-        viewer_handler_->on_viewer_stop(req_);
-    }
-
     if (has_players()) {
         return;
     }

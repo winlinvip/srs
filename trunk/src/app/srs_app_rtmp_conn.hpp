@@ -72,7 +72,6 @@ class SrsClientInfo
 {
 public:
     SrsRtmpConnType type_;
-    bool edge_;
     ISrsRequest *req_;
     SrsResponse *res_;
 

@@ -12,7 +12,6 @@
 */
 #include <srs_utest.hpp>
 
-#include <srs_app_edge.hpp>
 #include <srs_app_rtc_conn.hpp>
 #include <srs_app_rtc_source.hpp>
 #include <srs_app_rtmp_conn.hpp>
@@ -28,15 +27,13 @@
 #include <srs_utest_ai15.hpp>
 #include <srs_utest_ai32.hpp>
 #include <srs_utest_ai38.hpp>
-#include <srs_utest_ai55.hpp>
 #include <srs_utest_manual_mock.hpp>
 
 // The config of a vhost whose switches a test turns on: WebRTC and SRT on the server and the vhost, and every
-// conversion off, on an origin.
+// conversion off.
 class MockAppConfigForStreamBridges : public MockAppConfig
 {
 public:
-    bool edge_;
     bool rtsp_enabled_;
     bool rtsp_from_rtmp_;
 
@@ -45,7 +42,6 @@ public:
     virtual ~MockAppConfigForStreamBridges();
 
 public:
-    virtual bool get_vhost_is_edge(std::string vhost);
     virtual bool get_rtsp_server_enabled();
     virtual bool get_rtsp_enabled(std::string vhost);
     virtual bool get_rtsp_from_rtmp(std::string vhost);
@@ -62,8 +58,7 @@ public:
     SrsSharedPtr<SrsRtmpSource> source_;
     ISrsAppConfig *config_;
     ISrsRtcSourceManager *rtc_sources_;
-    ISrsStreamViewerHandler *viewer_handler_;
-    // The factory of the source when set, such as one that makes the push of an edge to its origin.
+    // The factory of the source when set.
     ISrsAppFactory *app_factory_;
     // The origin hubs of the source when set.
     ISrsOriginHubManager *origin_hubs_;
@@ -185,8 +180,6 @@ class StreamBridgesUtestRtmpPublisher : public StreamBridgesUtestStream
 public:
     StreamBridgesUtestStream *stream_;
     SrsRtmpConn *conn_;
-    // On an edge, the push of the RTMP source to the origin.
-    MockAppFactoryForEdgePuller pushes_;
     SrsStreamPublishToken *token_;
     SrsSharedPtr<SrsRtmpSource> source_;
 
@@ -210,7 +203,7 @@ public:
     }
 
 public:
-    // The encoder connects and asks to publish; on an edge, the RTMP source pushes to the origin by a mock.
+    // The encoder connects and asks to publish.
     srs_error_t connect()
     {
         srs_error_t err = srs_success;
@@ -224,11 +217,7 @@ public:
         conn_->info_->req_->vhost_ = "__defaultVhost__";
         conn_->info_->req_->app_ = "live";
         conn_->info_->req_->stream_ = "livestream";
-        conn_->info_->edge_ = stream_->config_.edge_;
 
-        if (stream_->config_.edge_) {
-            stream_->rtmp_.app_factory_ = &pushes_;
-        }
         if ((err = stream_->rtmp_.fetch_or_create(conn_->info_->req_, source_)) != srs_success) {
             return srs_error_wrap(err, "rtmp source");
         }

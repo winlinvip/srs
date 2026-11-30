@@ -51,7 +51,6 @@ SrsHttpSource::SrsHttpSource()
     jitter_algorithm_ = SrsRtmpJitterAlgorithmOFF;
     atc_ = false;
     can_publish_ = true;
-    edge_publishing_ = false;
     stream_die_at_ = 0;
     gop_cache_ = new SrsGopCache();
     meta_ = new SrsMetaCache();
@@ -59,7 +58,6 @@ SrsHttpSource::SrsHttpSource()
     config_ = _srs_config;
     handler_ = _srs_server;
     clk_ = _srs_clock;
-    viewer_handler_ = NULL;
 }
 
 void SrsHttpSource::assemble()
@@ -92,14 +90,9 @@ srs_error_t SrsHttpSource::initialize(ISrsRequest *r)
     return srs_success;
 }
 
-void SrsHttpSource::set_viewer_handler(ISrsStreamViewerHandler *v)
-{
-    viewer_handler_ = v;
-}
-
 bool SrsHttpSource::stream_is_dead()
 {
-    if (!can_publish_ || edge_publishing_ || !consumers_.empty()) {
+    if (!can_publish_ || !consumers_.empty()) {
         return false;
     }
 
@@ -149,20 +142,6 @@ void SrsHttpSource::on_unpublish()
 
     // Set it only after the HTTP stream is unmounted, which may switch coroutines.
     can_publish_ = true;
-}
-
-void SrsHttpSource::on_edge_publish()
-{
-    edge_publishing_ = true;
-}
-
-void SrsHttpSource::on_edge_unpublish()
-{
-    edge_publishing_ = false;
-
-    if (consumers_.empty()) {
-        stream_die_at_ = clk_->now();
-    }
 }
 
 srs_error_t SrsHttpSource::on_meta_data(SrsMediaPacket *shared_metadata, bool drop_for_reduce)
@@ -269,10 +248,6 @@ srs_error_t SrsHttpSource::create_consumer(SrsHttpConsumer *&consumer)
 {
     srs_error_t err = srs_success;
 
-    if (viewer_handler_ && (err = viewer_handler_->on_viewer_start(req_)) != srs_success) {
-        return srs_error_wrap(err, "viewer start");
-    }
-
     consumer = new SrsHttpConsumer(this);
     consumers_.push_back(consumer);
 
@@ -331,10 +306,6 @@ void SrsHttpSource::on_consumer_destroy(SrsHttpConsumer *consumer)
     if (consumers_.empty() && can_publish_) {
         stream_die_at_ = clk_->now();
     }
-
-    if (viewer_handler_) {
-        viewer_handler_->on_viewer_stop(req_);
-    }
 }
 
 bool SrsHttpSource::has_players()
@@ -369,7 +340,6 @@ SrsHttpSourceManager::SrsHttpSourceManager()
 {
     lock_ = srs_mutex_new();
     timer_ = NULL;
-    viewer_handler_ = NULL;
 
     app_factory_ = _srs_app_factory;
 }
@@ -383,7 +353,6 @@ SrsHttpSourceManager::~SrsHttpSourceManager()
 {
     srs_mutex_destroy(lock_);
     srs_freep(timer_);
-    viewer_handler_ = NULL;
 
     app_factory_ = NULL;
 }
@@ -391,11 +360,6 @@ SrsHttpSourceManager::~SrsHttpSourceManager()
 srs_error_t SrsHttpSourceManager::initialize()
 {
     return setup_ticks();
-}
-
-void SrsHttpSourceManager::set_viewer_handler(ISrsStreamViewerHandler *v)
-{
-    viewer_handler_ = v;
 }
 
 srs_error_t SrsHttpSourceManager::setup_ticks()
@@ -457,10 +421,6 @@ srs_error_t SrsHttpSourceManager::fetch_or_create(ISrsRequest *r, SrsSharedPtr<S
 
     if (created && (err = pps->initialize(r)) != srs_success) {
         return srs_error_wrap(err, "init source %s", r->get_stream_url().c_str());
-    }
-
-    if (created) {
-        pps->set_viewer_handler(viewer_handler_);
     }
 
     // With origin auth on, the token of the old request may be invalid. A reused source starts its idle time again,

@@ -8,7 +8,6 @@
 
 #include <srs_utest_ai53.hpp>
 #include <srs_utest_ai54.hpp>
-#include <srs_utest_ai55.hpp>
 #include <srs_utest_ai56.hpp>
 
 #include <srs_app_http_source.hpp>
@@ -82,7 +81,6 @@ static void ai58_republish_and_play(srs_utime_t idle_before, srs_utime_t backend
     srs_error_t err;
 
     MockAppConfigForHttpSource config;
-    config.edge_ = false;
     MockRtcSourcesForStreamBridges rtc;
     SrsHttpSourceManager http;
     MockHttpSourceHandler handler;

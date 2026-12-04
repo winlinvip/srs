@@ -219,6 +219,12 @@ An encoder can publish to the edge, which sends the stream to the origin:
 
 The edge keeps no local copy of a published stream: the origin always has the publisher, and the viewers always read the pull.
 
+## HTTP Hooks
+
+The edge pulls a stream once for all its viewers, so the origin's `on_play` sees only the pull, with the params of the viewer that started it, and its `on_stop` comes about 3 seconds after the last viewer leaves. To check each viewer, use the proxy's own hooks, `PROXY_HOOKS_ON_PLAY` and `PROXY_HOOKS_ON_STOP`: the edge calls `on_play` for each RTMP and HTTP-FLV viewer before it joins the pull, and `on_stop` when it leaves. See [HTTP Hooks of the proxy](./origin-cluster.md#http-hooks).
+
+With the proxy's hooks checking each viewer, do not check tokens again in the origin's `on_play` for the edge's pull, or allow the edge by its IP. The pull retries with the token of the viewer that started it, so a token that expires or works once makes the origin refuse the retry and closes every viewer of the stream.
+
 ## Viewers Not on the Edge
 
 The edge serves RTMP and HTTP-FLV viewers. The other viewers go to the origin one connection per viewer, as with the edge off:
@@ -231,8 +237,7 @@ The edge serves RTMP and HTTP-FLV viewers. The other viewers go to the origin on
 
 These features of the C++ edge are not in the proxy edge:
 
-* **`token_traverse`** — the origin checked every viewer of the edge. With one pull per stream, the origin sees only the viewer that started the pull, with its params, so a per-viewer check at the origin cannot work. Check the viewers in front of the edge instead.
-* **Edge-side HTTP hooks** — the edge sends no `on_play` or `on_stop` for its viewers. The origin's hooks still fire for the pull and for publishers: the origin's `on_play` carries the params of the first viewer, and its `on_stop` comes about 3 seconds after the last viewer leaves.
+* **`token_traverse`** — the origin checked every viewer of the edge. With one pull per stream, the origin sees only the viewer that started the pull, with its params, so a per-viewer check at the origin cannot work. Check each viewer with the proxy's hooks instead. See [HTTP Hooks](#http-hooks).
 * **`debug_srs_upnode`** — the proxy sends no SRS debug info to the origin.
 * **RTMP redirect** — the C++ edge followed the RTMP redirect of the legacy origin cluster (`origin_cluster` and `coworkers`). The proxy edge does not: its load balancer keeps no list of the streams on each origin. Publish through the proxy, so the publisher and the pull of a stream land on the same origin.
 * **`origin a b c` list** — register the origins with the proxy by heartbeat instead. See [Origins](#origins).
@@ -257,9 +262,9 @@ To move a C++ edge to the proxy:
 | `follow_client on;` | `PROXY_EDGE_FOLLOW_CLIENT=on` |
 | `vhost origin.example.com;` | `PROXY_EDGE_VHOST=origin.example.com` |
 | `gop_cache` of the edge vhost | `PROXY_EDGE_GOP_CACHE` |
-| `token_traverse on;` | dropped, see [Dropped from the C++ Edge](#dropped-from-the-c-edge) |
+| `token_traverse on;` | `PROXY_HOOKS_ON_PLAY`, see [HTTP Hooks](#http-hooks) |
 | `debug_srs_upnode on;` | dropped |
-| `http_hooks` of the edge vhost | dropped, use the origin's hooks |
+| `http_hooks` of the edge vhost | `PROXY_HOOKS_ON_*`, see [HTTP Hooks](#http-hooks) |
 
 5. With `PROXY_EDGE_PROTOCOL=flv` or `flvs`, turn off `guess_has_av` on the origins. See [FLV Upstream](#flv-upstream).
 

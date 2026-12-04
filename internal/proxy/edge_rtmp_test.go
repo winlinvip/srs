@@ -17,6 +17,7 @@ import (
 
 	"srsx/internal/edge"
 	"srsx/internal/env/envfakes"
+	"srsx/internal/hooks"
 	"srsx/internal/lb"
 	"srsx/internal/lb/lbfakes"
 	"srsx/internal/rtmp"
@@ -217,18 +218,21 @@ func edgeTestWaitClosed(t *testing.T, up *fakeEdgeUpstream) {
 
 type edgeRTMPFixture struct {
 	*edgeHubsFixture
+	// No hook URLs by default; a test sets its own before its clients connect.
+	hooks        *hooks.Hooks
 	writeTimeout time.Duration
 	backendCalls atomic.Int32
 }
 
 func newEdgeRTMPFixture(t *testing.T, opts ...edge.Option) *edgeRTMPFixture {
 	t.Helper()
-	return &edgeRTMPFixture{edgeHubsFixture: newEdgeHubsFixture(t, opts...), writeTimeout: edgeViewerWriteTimeout}
+	return &edgeRTMPFixture{edgeHubsFixture: newEdgeHubsFixture(t, opts...), hooks: hooks.New("", "", "", ""), writeTimeout: edgeViewerWriteTimeout}
 }
 
 func (v *edgeRTMPFixture) newConnection() *rtmpConnection {
 	return newRTMPConnection(func(c *rtmpConnection) {
 		c.edgeHubs = v.hubs
+		c.hooks = v.hooks
 		c.edgeWriteTimeout = v.writeTimeout
 		c.newBackend = func(clientType RTMPClientType) *rtmpClientToBackend {
 			v.backendCalls.Add(1)

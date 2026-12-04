@@ -61,7 +61,6 @@ func WithEdgeHubsOf(rtmpServer RTMPProxyServer) func(*httpStreamProxyServer) {
 
 func (v *httpStreamProxyServer) serveEdgeFLV(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-	ctx = logger.WithContext(ctx)
 
 	if ok := utils.ApiCORS(ctx, w, r); ok {
 		return

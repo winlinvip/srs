@@ -66,9 +66,10 @@ func edgeTestJoinStream(t *testing.T, hubs *Hubs, streamName string) *Viewer {
 }
 
 // The hub plays the request of the viewer that started it, for every attempt.
-// The edge does not check viewers: a later viewer's token is never sent to the
-// origin, so when the origin refuses the first viewer's token, every viewer of
-// the stream is closed at the retry timeout.
+// The hub does not check viewers, the proxy's hooks do before a viewer joins: a
+// later viewer's token is never sent to the origin, so when the origin refuses
+// the first viewer's token, every viewer of the stream is closed at the retry
+// timeout.
 func TestEdgeHubs_PullsWithFirstViewerRequest(t *testing.T) {
 	origin := &edgeTestAuthOrigin{media: edgeTestVideo(40, 0x17, 0x01)}
 	hubs := newEdgeTestAuthHubs(t, origin)

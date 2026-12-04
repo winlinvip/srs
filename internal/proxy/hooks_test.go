@@ -166,6 +166,102 @@ func TestRTMPHooks_OnPublishAllowsAndOnUnpublish(t *testing.T) {
 	h.none(t)
 }
 
+// Plays or publishes on the edge with a client the proxy refuses, so its
+// connect may fail anywhere, and returns the proxy connection's error.
+func (v *edgeRTMPFixture) connectRefused(t *testing.T, typ RTMPClientType, tcUrl, streamName string) error {
+	t.Helper()
+	server, conn := net.Pipe()
+	defer conn.Close()
+
+	served := make(chan error, 1)
+	rc := v.newConnection()
+	go func() { served <- rc.serve(context.Background(), server) }()
+
+	origin := &lbfakes.FakeOriginLoadBalancer{}
+	origin.PickReturns(&lb.OriginServer{IP: "127.0.0.1", RTMP: []string{"1935"}}, nil)
+	client := newRTMPClientToBackend(func(c *rtmpClientToBackend) {
+		c.typ = typ
+		c.loadBalancer = origin
+		c.dial = func(ctx context.Context, ip string, port int) (io.ReadWriteCloser, error) {
+			return conn, nil
+		}
+	})
+
+	conn.SetDeadline(time.Now().Add(edgeTestTimeout))
+	if err := client.Connect(context.Background(), tcUrl, streamName); err == nil {
+		t.Fatalf("connect %v/%v passed, want the proxy to close it", tcUrl, streamName)
+	}
+
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Fatal("proxy connection ended with nil, want an error")
+		}
+		return err
+	case <-time.After(edgeTestTimeout):
+		t.Fatal("proxy connection did not end")
+		return nil
+	}
+}
+
+// on_play refuses an RTMP viewer before it joins the edge: the edge pulls
+// nothing and sends no on_stop.
+func TestRTMPHooks_EdgeOnPlayRefusesViewer(t *testing.T) {
+	h := newProxyTestHooks(t, `{"code":403}`)
+	f := newEdgeRTMPFixture(t)
+	f.hooks = h.hooks()
+
+	if err := f.connectRefused(t, RTMPClientTypeViewer, "rtmp://127.0.0.1/live", "livestream?token=bad"); !strings.Contains(err.Error(), "refused by hook") {
+		t.Fatalf("connection ended with %+v, want refused", err)
+	}
+
+	h.next(t, "on_play", map[string]any{"type": "rtmp-play", "stream": "livestream", "param": "?token=bad"})
+	h.none(t)
+	f.dialer.none(t)
+}
+
+// on_publish refuses an RTMP publisher on the edge before it connects to the
+// origin.
+func TestRTMPHooks_EdgeOnPublishRefusesPublisher(t *testing.T) {
+	h := newProxyTestHooks(t, `{"code":403}`)
+	f := newEdgeRTMPFixture(t)
+	f.hooks = h.hooks()
+
+	if err := f.connectRefused(t, RTMPClientTypePublisher, "rtmp://127.0.0.1/live", "livestream"); !strings.Contains(err.Error(), "refused by hook") {
+		t.Fatalf("connection ended with %+v, want refused", err)
+	}
+
+	h.next(t, "on_publish", map[string]any{"type": "fmle-publish", "stream": "livestream"})
+	h.none(t)
+
+	if got := f.backendCalls.Load(); got != 0 {
+		t.Fatalf("a refused publisher opened %v backends, want 0", got)
+	}
+}
+
+// An RTMP viewer that on_play allows plays from the edge; on_stop comes when
+// it leaves.
+func TestRTMPHooks_EdgeOnPlayAllowsAndOnStop(t *testing.T) {
+	h := newProxyTestHooks(t, `{"code":0}`)
+	f := newEdgeRTMPFixture(t)
+	f.hooks = h.hooks()
+
+	a := f.play(t, RTMPClientTypeViewer, "rtmp://127.0.0.1/live", "livestream").start()
+	h.next(t, "on_play", nil)
+
+	d := f.dialer.next(t)
+	m := edgeTestAvcSequenceHeader(0)
+	d.upstream.messages <- m
+	edgeTestSameMessage(t, a.read(t), m)
+	h.none(t)
+
+	a.conn.Close()
+	if err := a.wait(t); err != nil {
+		t.Fatalf("player close ended the connection with %+v, want nil", err)
+	}
+	h.next(t, "on_stop", map[string]any{"stream": "livestream"})
+}
+
 func newHooksMux(t *testing.T, h *proxyTestHooks, opts ...func(*httpStreamProxyServer)) (*http.ServeMux, *httpStreamProxyServer, *lbfakes.FakeOriginLoadBalancer) {
 	t.Helper()
 	environment := &envfakes.FakeProxyEnvironment{}

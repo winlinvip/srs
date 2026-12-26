@@ -518,18 +518,6 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
     }
 
     SrsSharedPtr<SrsRtmpSource> rtmp_source;
-    if ((err = rtmp_sources_->fetch_or_create(req, rtmp_source)) != srs_success) {
-        return srs_error_wrap(err, "rtmp: fetch source");
-    }
-    srs_assert(rtmp_source.get() != NULL);
-
-    bool enabled_cache = config_->get_gop_cache(req->vhost_);
-    int gcmf = config_->get_gop_cache_max_frames(req->vhost_);
-    srs_trace("source url=%s, ip=%s, cache=%d/%d, source_id=%s/%s",
-              req->get_stream_url().c_str(), ip_.c_str(), enabled_cache, gcmf, rtmp_source->source_id().c_str(),
-              rtmp_source->pre_source_id().c_str());
-    rtmp_source->set_cache(enabled_cache);
-    rtmp_source->set_gop_cache_max_frames(gcmf);
 
     switch (info_->type_) {
     case SrsRtmpConnPlay: {
@@ -546,6 +534,8 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
 
         if ((err = rtmp_->start_play(info_->res_->stream_id_)) != srs_success) {
             err = srs_error_wrap(err, "rtmp: start play");
+        } else if ((err = fetch_source(rtmp_source)) != srs_success) {
+            err = srs_error_wrap(err, "rtmp: fetch source");
         } else {
             err = playing(rtmp_source);
         }
@@ -558,6 +548,10 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
     case SrsRtmpConnFMLEPublish:
     case SrsRtmpConnHaivisionPublish:
     case SrsRtmpConnFlashPublish: {
+        if ((err = fetch_source(rtmp_source)) != srs_success) {
+            return srs_error_wrap(err, "rtmp: fetch source");
+        }
+
         // Authorize the publisher before responding, because start_publish() sends
         // onStatus(NetStream.Publish.Start), which tells the publisher that publishing started;
         // a refused publisher must never receive it.
@@ -577,6 +571,28 @@ srs_error_t SrsRtmpConn::stream_service_cycle()
         return srs_error_new(ERROR_SYSTEM_CLIENT_INVALID, "rtmp: unknown client type=%d", info_->type_);
     }
     }
+
+    return err;
+}
+
+srs_error_t SrsRtmpConn::fetch_source(SrsSharedPtr<SrsRtmpSource> &source)
+{
+    srs_error_t err = srs_success;
+
+    ISrsRequest *req = info_->req_;
+
+    if ((err = rtmp_sources_->fetch_or_create(req, source)) != srs_success) {
+        return srs_error_wrap(err, "fetch or create");
+    }
+    srs_assert(source.get() != NULL);
+
+    bool enabled_cache = config_->get_gop_cache(req->vhost_);
+    int gcmf = config_->get_gop_cache_max_frames(req->vhost_);
+    srs_trace("source url=%s, ip=%s, cache=%d/%d, source_id=%s/%s",
+              req->get_stream_url().c_str(), ip_.c_str(), enabled_cache, gcmf, source->source_id().c_str(),
+              source->pre_source_id().c_str());
+    source->set_cache(enabled_cache);
+    source->set_gop_cache_max_frames(gcmf);
 
     return err;
 }

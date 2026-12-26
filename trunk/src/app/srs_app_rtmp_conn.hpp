@@ -217,6 +217,7 @@ public:
 SRS_DECLARE_PRIVATE: // clang-format on
     virtual srs_error_t service_cycle();
     virtual srs_error_t stream_service_cycle();
+    virtual srs_error_t fetch_source(SrsSharedPtr<SrsRtmpSource> &source);
     virtual srs_error_t check_vhost(bool try_default_vhost);
     virtual srs_error_t playing(SrsSharedPtr<SrsRtmpSource> source);
 

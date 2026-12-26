@@ -1792,6 +1792,78 @@ VOID TEST(AppRtmpConnTest, ServerFreesConnectionWhilePlaying_PlayerLeavesStream)
     EXPECT_STREQ("on_connect,on_play,on_stop,on_close", c.hooks_.called().c_str());
 }
 
+class RtmpConnUtestSlowPlayHooks : public RtmpConnUtestHooks
+{
+public:
+    SrsRtmpSourceManager *sources_;
+
+public:
+    RtmpConnUtestSlowPlayHooks(SrsRtmpSourceManager *sources)
+    {
+        sources_ = sources;
+    }
+    virtual ~RtmpConnUtestSlowPlayHooks()
+    {
+    }
+
+public:
+    virtual srs_error_t on_play(std::string url, ISrsRequest *req, SrsRtmpConnType type)
+    {
+        srs_error_t err = srs_success;
+
+        SrsSharedPtr<SrsRtmpSource> source = sources_->fetch(req);
+        if (source.get()) {
+            source->stream_die_at_ -= 3 * SRS_UTIME_SECONDS;
+        }
+
+        if ((err = sources_->notify(0, 0, 0)) != srs_success) {
+            return srs_error_wrap(err, "cleanup");
+        }
+
+        return RtmpConnUtestHooks::on_play(url, req, type);
+    }
+};
+
+VOID TEST(AppRtmpConnTest, PlayerBeforePublisherWithSlowOnPlay_GetsStream)
+{
+    srs_error_t err;
+
+    SrsRtmpSourceManager sources;
+    RtmpConnUtestSlowPlayHooks hooks(&sources);
+
+    RtmpConnUtestClient c;
+    HELPER_ASSERT_SUCCESS(c.open(string("vhost __defaultVhost__ { ") + rtmp_conn_utest_play_now + rtmp_conn_utest_all_hooks + " }", SrsRtmpConnPlay));
+    c.conn_->rtmp_sources_ = &sources;
+    c.conn_->hooks_ = &hooks;
+
+    HELPER_ASSERT_SUCCESS(c.start());
+    srs_usleep(1 * SRS_UTIME_MILLISECONDS);
+    ASSERT_EQ(1, c.rtmp_->start_play_count_);
+    EXPECT_FALSE(c.done_);
+
+    MockSrsRequest req("__defaultVhost__", "live", "livestream");
+    SrsSharedPtr<SrsRtmpSource> source;
+    HELPER_ASSERT_SUCCESS(sources.fetch_or_create(&req, source));
+    HELPER_ASSERT_SUCCESS(source->on_publish());
+
+    for (int i = 0; i < 3; i++) {
+        SrsUniquePtr<SrsRtmpCommonMessage> msg(RtmpConnUtestClient::rtmp_conn_utest_audio(i * 20));
+        HELPER_ASSERT_SUCCESS(source->on_audio(msg.get()));
+    }
+    for (int i = 0; i < 100 && c.rtmp_->nb_sent_messages_ < 3; i++) {
+        srs_usleep(1 * SRS_UTIME_MILLISECONDS);
+    }
+    EXPECT_EQ(3, c.rtmp_->nb_sent_messages_);
+
+    source->on_unpublish();
+    c.rtmp_->client_closes();
+    for (int i = 0; i < 100 && !c.done_; i++) {
+        srs_usleep(1 * SRS_UTIME_MILLISECONDS);
+    }
+    EXPECT_TRUE(c.done_);
+    EXPECT_STREQ("on_connect,on_play,on_stop,on_close", hooks.called().c_str());
+}
+
 // A vhost with `send_min_interval 20` sends a player one message each 20ms, even when more are queued.
 VOID TEST(AppRtmpConnTest, PlayerOnVhostWithSendMinInterval_OneMessageEachInterval)
 {

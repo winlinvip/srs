@@ -3714,8 +3714,7 @@ VOID TEST(MemoryAuditTest, SrsRtmpConn_SocketBufferErrorLeaks)
     MockCoroutineForRtmpConn trd;
     trd.pull_count_ = 1;
     trd.pull_error_ = srs_error_new(ERROR_THREAD_INTERRUPED, "mock interrupted");
-    ISrsCoroutine *conn_trd = conn->trd_;
-    conn->trd_ = &trd;
+    conn->setup_owner(&trd);
 
     ISrsRequest *req = conn->info_->req_;
     req->vhost_ = "__defaultVhost__";
@@ -3731,7 +3730,6 @@ VOID TEST(MemoryAuditTest, SrsRtmpConn_SocketBufferErrorLeaks)
     srs_freep(err);
     EXPECT_EQ(1, transport->set_socket_buffer_count_);
 
-    conn->trd_ = conn_trd;
     conn->config_ = NULL;
 }
 

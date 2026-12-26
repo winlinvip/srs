@@ -1076,6 +1076,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
 
     SrsRtmpConn *rtmp = new SrsRtmpConn(new SrsRtmpTransport(NULL), "127.0.0.1", 1935);
     rtmp->assemble();
+    SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(&conn_manager, rtmp, rtmp, rtmp);
     SrsHttpxConn *httpx = new SrsHttpxConn(&conn_manager, new SrsTcpConnection(NULL), NULL, "127.0.0.1", 8080, "", "");
     httpx->assemble();
     SrsRtcTcpConn *tcp = new SrsRtcTcpConn(new SrsTcpConnection(NULL), "127.0.0.1", 8000);
@@ -1087,7 +1088,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
     ISrsRtcConnection *rtc = factory.create_rtc_connection(NULL, cid.set_value("ai36-resample"));
 
     vector<ISrsResource *> conns;
-    conns.push_back(rtmp);
+    conns.push_back(executor);
     conns.push_back(httpx);
     conns.push_back(tcp);
     conns.push_back(srt);
@@ -1108,6 +1109,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
         ISrsResource *c = conns.at(i);
         srs_freep(c);
     }
+    srs_freep(rtmp);
 
     server->conn_manager_ = NULL;
     server->stat_ = NULL;
@@ -1219,14 +1221,6 @@ VOID TEST(ServerTcpClientTest, EachListenerMakesItsConnection)
     // Each client has its connection in the manager, whose traffic the server samples.
     EXPECT_EQ(nn, (int)manager.size());
 
-    // An RTMP connection removes itself from the global manager, which is the server's in SRS, so point it to the
-    // test's manager.
-    for (int i = 0; i < (int)manager.size(); i++) {
-        SrsRtmpConn *rtmp = dynamic_cast<SrsRtmpConn *>(manager.at(i));
-        if (rtmp) {
-            rtmp->manager_ = &manager;
-        }
-    }
     server->stat_ = &stat;
     server->resample_kbps();
     EXPECT_EQ(nn, stat.kbps_add_delta_count_);
@@ -1241,6 +1235,82 @@ VOID TEST(ServerTcpClientTest, EachListenerMakesItsConnection)
 
     server->conn_manager_ = NULL;
     server->stat_ = NULL;
+}
+
+VOID TEST(ServerTcpClientTest, KickedRtmpClient_ConnectionClosedAndLeavesManager)
+{
+    srs_error_t err;
+
+    SrsResourceManager manager("utest-ai36-rtmp-kick");
+    manager.assemble();
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsUniquePtr<SrsServer> server(new SrsServer());
+    server->assemble();
+    server->conn_manager_ = &manager;
+
+    MockServerTcpAcceptor acceptor(server.get(), server->rtmp_listener_);
+    SrsUniquePtr<SrsTcpListener> listener(new SrsTcpListener(&acceptor));
+    SrsUniquePtr<SrsTcpConnection> client(ai36_accept_client(&acceptor, listener.get()));
+    ASSERT_TRUE(client.get() != NULL);
+
+    ASSERT_EQ(1, (int)manager.size());
+    SrsExecutorCoroutine *executor = dynamic_cast<SrsExecutorCoroutine *>(manager.at(0));
+    ASSERT_TRUE(executor != NULL);
+    SrsRtmpConn *conn = dynamic_cast<SrsRtmpConn *>(executor->resource());
+    ASSERT_TRUE(conn != NULL);
+    conn->expire();
+
+    char buf[16];
+    ssize_t nread = 0;
+    client->set_recv_timeout(1 * SRS_UTIME_SECONDS);
+    err = client->read(buf, sizeof(buf), &nread);
+    EXPECT_EQ(ERROR_SOCKET_READ, srs_error_code(err));
+    srs_freep(err);
+    EXPECT_TRUE(manager.empty());
+
+    server->conn_manager_ = NULL;
+}
+
+class MockCoroutineStartFails : public MockCoroutineForRtmpConn
+{
+public:
+    virtual srs_error_t start()
+    {
+        return srs_error_new(ERROR_ST_CREATE_CYCLE_THREAD, "mock start");
+    }
+};
+
+VOID TEST(ServerTcpClientTest, RtmpCoroutineStartFails_ConnectionLeavesManager)
+{
+    srs_error_t err;
+
+    SrsResourceManager manager("utest-ai36-rtmp-start");
+    manager.assemble();
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsUniquePtr<SrsServer> server(new SrsServer());
+    server->assemble();
+    server->conn_manager_ = &manager;
+
+    MockServerTcpAcceptor acceptor(server.get(), server->rtmp_listener_);
+    SrsUniquePtr<SrsTcpListener> listener(new SrsTcpListener(&acceptor));
+
+    MockAppFactoryForRtmpConn factory;
+    factory.coroutine_ = new MockCoroutineStartFails();
+    ISrsAppFactory *app_factory = _srs_app_factory;
+    _srs_app_factory = &factory;
+    SrsUniquePtr<SrsTcpConnection> client(ai36_accept_client(&acceptor, listener.get()));
+    _srs_app_factory = app_factory;
+    ASSERT_TRUE(client.get() != NULL);
+    EXPECT_TRUE(acceptor.error_.find("mock start") != string::npos) << acceptor.error_;
+
+    for (int i = 0; i < 100 && !manager.empty(); i++) {
+        srs_usleep(10 * SRS_UTIME_MILLISECONDS);
+    }
+    EXPECT_TRUE(manager.empty());
+
+    server->conn_manager_ = NULL;
 }
 
 // A WebRTC over TCP client runs in an executor of its own, not in the manager.
@@ -1852,13 +1922,12 @@ VOID TEST(RtmpConnClusterTest, FailsWhenNoCoworkerRedirects)
     }
 }
 
-// The cycle logs how the client ended and never fails, and the connection leaves its manager.
+// The cycle logs how the client ended and never fails.
 VOID TEST(RtmpConnCycleTest, EndsQuietlyWhateverTheError)
 {
     int codes[] = {ERROR_SUCCESS, ERROR_HTTP_STREAM_EOF, ERROR_RTMP_STREAM_NOT_FOUND};
     for (int i = 0; i < (int)(sizeof(codes) / sizeof(codes[0])); i++) {
         MockAppConfigForRtmpConn config;
-        MockConnectionManagerForResampleKbps manager;
         MockStatisticForResampleKbps stat;
         MockRtmpTransportForCycle *transport = new MockRtmpTransportForCycle();
         transport->handshake_error_ = srs_error_new(codes[i], "mock handshake");
@@ -1866,7 +1935,6 @@ VOID TEST(RtmpConnCycleTest, EndsQuietlyWhateverTheError)
         SrsUniquePtr<SrsRtmpConn> conn(new SrsRtmpConn(transport, "192.168.1.100", 1935));
         conn->config_ = &config;
         conn->assemble();
-        conn->manager_ = &manager;
         conn->stat_ = &stat;
 
         srs_error_t err = conn->cycle();
@@ -1874,7 +1942,6 @@ VOID TEST(RtmpConnCycleTest, EndsQuietlyWhateverTheError)
         srs_freep(err);
         EXPECT_EQ(1, stat.kbps_add_delta_count_);
 
-        conn->manager_ = NULL;
         conn->stat_ = NULL;
         conn->config_ = NULL;
     }
@@ -1887,14 +1954,17 @@ VOID TEST(RtmpConnTest, DescAndExpire)
     conn->config_ = &config;
     conn->assemble();
 
-    MockCoroutineForRtmpConn *trd = new MockCoroutineForRtmpConn();
-    srs_freep(conn->trd_);
-    conn->trd_ = trd;
+    MockCoroutineForRtmpConn trd;
+    conn->setup_owner(&trd);
 
     EXPECT_STREQ("RtmpConn", conn->desc().c_str());
     EXPECT_STREQ("192.168.1.100", conn->remote_ip().c_str());
     conn->expire();
-    EXPECT_EQ(1, trd->interrupt_count_);
+    EXPECT_EQ(1, trd.interrupt_count_);
+
+    conn->on_executor_done(&trd);
+    conn->expire();
+    EXPECT_EQ(1, trd.interrupt_count_);
 
     conn->config_ = NULL;
 }
@@ -1930,8 +2000,7 @@ VOID TEST(RtmpTransportTest, SocketOptionsOfRealSocket)
     EXPECT_NE(0, v);
 }
 
-// A play connection of the default vhost with mocks for its RTMP server, security and coroutine, which the
-// connection owns.
+// A play connection of the default vhost with mocks for its RTMP server, security and coroutine.
 class Ai36PlayConn
 {
 public:
@@ -1953,8 +2022,7 @@ public:
         srs_freep(conn_->security_);
         conn_->security_ = new MockSecurity();
         trd_ = new MockCoroutineForRtmpConn();
-        srs_freep(conn_->trd_);
-        conn_->trd_ = trd_;
+        conn_->setup_owner(trd_);
 
         rtmp_->type_ = SrsRtmpConnPlay;
         rtmp_->stream_ = "livestream";
@@ -1965,6 +2033,7 @@ public:
     ~Ai36PlayConn()
     {
         srs_freep(conn_);
+        srs_freep(trd_);
     }
 };
 

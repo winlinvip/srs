@@ -1156,6 +1156,11 @@ void SrsServer::resample_kbps()
     for (int i = 0; i < (int)conn_manager_->size(); i++) {
         ISrsResource *c = conn_manager_->at(i);
 
+        SrsExecutorCoroutine *executor = dynamic_cast<SrsExecutorCoroutine *>(c);
+        if (executor) {
+            c = executor->resource();
+        }
+
         SrsRtmpConn *rtmp = dynamic_cast<SrsRtmpConn *>(c);
         if (rtmp) {
             stat_->kbps_add_delta(c->get_id().c_str(), rtmp->delta());
@@ -1194,7 +1199,7 @@ void SrsServer::resample_kbps()
             continue;
         }
 
-        SrsExecutorCoroutine *peeker = dynamic_cast<SrsExecutorCoroutine *>(c);
+        SrsAsyncClientPeeker *peeker = dynamic_cast<SrsAsyncClientPeeker *>(c);
         if (peeker) {
             continue;
         }
@@ -1485,16 +1490,15 @@ srs_error_t SrsServer::do_on_tcp_client(ISrsListener *listener, srs_netfd_t &stf
     }
 
     if (!resource) {
-        if (listener == rtmp_listener_) {
-            SrsRtmpTransport *transport = new SrsRtmpTransport(stfd2);
+        if (listener == rtmp_listener_ || listener == rtmps_listener_) {
+            ISrsRtmpTransport *transport = listener == rtmps_listener_ ? new SrsRtmpsTransport(stfd2) : new SrsRtmpTransport(stfd2);
             SrsRtmpConn *conn = new SrsRtmpConn(transport, ip, port);
             conn->assemble();
-            resource = conn;
-        } else if (listener == rtmps_listener_) {
-            SrsRtmpTransport *transport = new SrsRtmpsTransport(stfd2);
-            SrsRtmpConn *conn = new SrsRtmpConn(transport, ip, port);
-            conn->assemble();
-            resource = conn;
+
+            SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, conn, conn, conn);
+            executor->assemble();
+            conn->setup_owner(executor);
+            resource = executor;
         } else if (listener == api_listener_ || listener == apis_listener_) {
             string key = listener == apis_listener_ ? config_->get_https_api_ssl_key() : "";
             string cert = listener == apis_listener_ ? config_->get_https_api_ssl_cert() : "";
@@ -1601,6 +1605,7 @@ srs_error_t SrsServer::start_resource(ISrsResource *resource)
     ISrsStartable *conn = dynamic_cast<ISrsStartable *>(resource);
     srs_assert(conn);
     if ((err = conn->start()) != srs_success) {
+        conn_manager_->remove(resource);
         return srs_error_wrap(err, "start conn coroutine");
     }
 

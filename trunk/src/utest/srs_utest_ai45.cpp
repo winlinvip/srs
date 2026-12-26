@@ -1195,9 +1195,9 @@ public:
 #ifdef SRS_RTSP
     MockRtspSourceManager rtsp_sources_;
 #endif
-    MockConnectionManager manager_;
     RtmpConnUtestRtmp *rtmp_;
     SrsRtmpConn *conn_;
+    ISrsCoroutine *trd_;
     srs_error_t err_;
     bool done_;
     bool whole_cycle_;
@@ -1208,12 +1208,14 @@ public:
         source_ = NULL;
         rtmp_ = NULL;
         conn_ = NULL;
+        trd_ = NULL;
         err_ = srs_success;
         done_ = false;
         whole_cycle_ = false;
     }
     virtual ~RtmpConnUtestClient()
     {
+        srs_freep(trd_);
         srs_freep(conn_);
         srs_freep(err_);
     }
@@ -1251,7 +1253,7 @@ public:
     }
     srs_error_t start()
     {
-        return conn_->start();
+        return trd_->start();
     }
     // Waits for the connection to end, at most about 2s.
     void wait_done()
@@ -1326,13 +1328,12 @@ private:
         conn_->stream_publish_tokens_ = &tokens_;
         conn_->rtc_sources_ = &rtc_sources_;
         conn_->srt_sources_ = &srt_sources_;
-        conn_->manager_ = &manager_;
         conn_->assemble();
         dynamic_cast<SrsSecurity *>(dynamic_cast<SrsEnhancedSecurity *>(conn_->security_)->security_)->config_ = &conf_;
 
         // Serve the client in a coroutine of this object, which keeps what the connection returned.
-        srs_freep(conn_->trd_);
-        conn_->trd_ = new SrsSTCoroutine("rtmp", this, _srs_context->get_id());
+        trd_ = new SrsSTCoroutine("rtmp", this, _srs_context->get_id());
+        conn_->setup_owner(trd_);
 
         hooks_.conn_ = conn_;
         return err;
@@ -1783,8 +1784,8 @@ VOID TEST(AppRtmpConnTest, ServerFreesConnectionWhilePlaying_PlayerLeavesStream)
     HELPER_ASSERT_SUCCESS(c.start());
     srs_usleep(1 * SRS_UTIME_MILLISECONDS);
     EXPECT_EQ(1, (int)c.source_->consumers_.size());
-    EXPECT_TRUE(c.conn_->wakable_ != NULL);
 
+    srs_freep(c.trd_);
     srs_freep(c.conn_);
 
     EXPECT_TRUE(c.done_);
@@ -2312,7 +2313,7 @@ VOID TEST(AppRtmpConnTest, NoCoroutineForClientOrReceiveThread_Refused)
         _pfn_st_thread_create = (_ST_THREAD_CREATE_PFN)rtmp_conn_utest_st_thread_create_out_of_memory;
         err = c.start();
         _pfn_st_thread_create = ov;
-        rtmp_conn_utest_expect(err, ERROR_ST_CREATE_CYCLE_THREAD, "coroutine");
+        rtmp_conn_utest_expect(err, ERROR_ST_CREATE_CYCLE_THREAD, "create failed");
     }
 
     SrsRtmpConnType types[] = {SrsRtmpConnPlay, SrsRtmpConnFMLEPublish};

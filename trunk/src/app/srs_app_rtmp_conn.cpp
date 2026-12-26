@@ -10,7 +10,6 @@
 using namespace std;
 
 #include <srs_app_config.hpp>
-#include <srs_app_factory.hpp>
 #include <srs_app_hls.hpp>
 #include <srs_app_http_hooks.hpp>
 #include <srs_app_recv_thread.hpp>
@@ -192,7 +191,7 @@ SrsRtmpConn::SrsRtmpConn(ISrsRtmpTransport *transport, string cip, int cport)
     port_ = cport;
     create_time_ = 0;
 
-    trd_ = NULL;
+    owner_coroutine_ = NULL;
 
     kbps_ = new SrsNetworkKbps();
     delta_ = new SrsNetworkDelta();
@@ -200,7 +199,6 @@ SrsRtmpConn::SrsRtmpConn(ISrsRtmpTransport *transport, string cip, int cport)
     rtmp_ = NULL;
     security_ = new SrsEnhancedSecurity();
     duration_ = 0;
-    wakable_ = NULL;
 
     mw_sleep_ = SRS_PERF_MW_SLEEP;
     mw_msgs_ = 0;
@@ -213,10 +211,8 @@ SrsRtmpConn::SrsRtmpConn(ISrsRtmpTransport *transport, string cip, int cport)
     publish_1stpkt_timeout_ = 0;
     publish_normal_timeout_ = 0;
 
-    app_factory_ = _srs_app_factory;
     context_ = _srs_context;
     config_ = _srs_config;
-    manager_ = _srs_conn_manager;
     stream_publish_tokens_ = _srs_stream_publish_tokens;
     rtmp_sources_ = _srs_rtmp_sources;
     stat_ = _srs_stat;
@@ -227,11 +223,10 @@ SrsRtmpConn::SrsRtmpConn(ISrsRtmpTransport *transport, string cip, int cport)
 
 void SrsRtmpConn::assemble()
 {
-    context_->set_id(context_->generate_id());
+    cid_ = context_->generate_id();
+    context_->set_id(cid_);
 
     create_time_ = srsu2ms(srs_time_now_cached());
-
-    trd_ = app_factory_->create_coroutine("rtmp", this, context_->get_id());
 
     kbps_->set_io(transport_->io(), transport_->io());
     delta_->set_io(transport_->io(), transport_->io());
@@ -247,14 +242,6 @@ SrsRtmpConn::~SrsRtmpConn()
         config_->unsubscribe(this);
     }
 
-    if (trd_) {
-        trd_->interrupt();
-    }
-    if (wakable_) {
-        wakable_->wakeup();
-    }
-    srs_freep(trd_);
-
     srs_freep(kbps_);
     srs_freep(delta_);
     srs_freep(transport_);
@@ -263,16 +250,19 @@ SrsRtmpConn::~SrsRtmpConn()
     srs_freep(rtmp_);
     srs_freep(security_);
 
-    app_factory_ = NULL;
     context_ = NULL;
     config_ = NULL;
-    manager_ = NULL;
     stream_publish_tokens_ = NULL;
     rtmp_sources_ = NULL;
     stat_ = NULL;
     hooks_ = NULL;
     rtc_sources_ = NULL;
     srt_sources_ = NULL;
+}
+
+void SrsRtmpConn::setup_owner(ISrsInterruptable *owner_coroutine)
+{
+    owner_coroutine_ = owner_coroutine;
 }
 
 std::string SrsRtmpConn::desc()
@@ -407,7 +397,7 @@ srs_error_t SrsRtmpConn::service_cycle()
     }
 
     while (true) {
-        if ((err = trd_->pull()) != srs_success) {
+        if ((err = owner_coroutine_->pull()) != srs_success) {
             return srs_error_wrap(err, "rtmp: thread quit");
         }
 
@@ -630,7 +620,7 @@ srs_error_t SrsRtmpConn::playing(SrsSharedPtr<SrsRtmpSource> source)
 {
     srs_error_t err = srs_success;
 
-    if ((err = trd_->pull()) != srs_success) {
+    if ((err = owner_coroutine_->pull()) != srs_success) {
         return srs_error_wrap(err, "thread");
     }
 
@@ -667,9 +657,7 @@ srs_error_t SrsRtmpConn::playing(SrsSharedPtr<SrsRtmpSource> source)
         return srs_error_wrap(err, "rtmp: start receive thread");
     }
 
-    wakable_ = consumer.get();
     err = do_playing(source, consumer.get(), &trd);
-    wakable_ = NULL;
 
     trd.stop();
 
@@ -768,7 +756,7 @@ srs_error_t SrsRtmpConn::do_playing(SrsSharedPtr<SrsRtmpSource> source, SrsRtmpC
 
     while (true) {
         // An expired connection quits here.
-        if ((err = trd_->pull()) != srs_success) {
+        if ((err = owner_coroutine_->pull()) != srs_success) {
             return srs_error_wrap(err, "rtmp: thread quit");
         }
 
@@ -853,7 +841,7 @@ srs_error_t SrsRtmpConn::authorize_publish()
 {
     srs_error_t err = srs_success;
 
-    if ((err = trd_->pull()) != srs_success) {
+    if ((err = owner_coroutine_->pull()) != srs_success) {
         return srs_error_wrap(err, "thread");
     }
 
@@ -962,7 +950,7 @@ srs_error_t SrsRtmpConn::do_publishing(SrsSharedPtr<SrsRtmpSource> source, SrsPu
 
     int64_t nb_msgs = 0;
     while (true) {
-        if ((err = trd_->pull()) != srs_success) {
+        if ((err = owner_coroutine_->pull()) != srs_success) {
             return srs_error_wrap(err, "rtmp: thread quit");
         }
 
@@ -1385,23 +1373,6 @@ void SrsRtmpConn::http_hooks_on_stop()
     return;
 }
 
-srs_error_t SrsRtmpConn::start()
-{
-    srs_error_t err = srs_success;
-
-    if ((err = trd_->start()) != srs_success) {
-        return srs_error_wrap(err, "coroutine");
-    }
-
-    return err;
-}
-
-void SrsRtmpConn::stop()
-{
-    trd_->interrupt();
-    trd_->stop();
-}
-
 srs_error_t SrsRtmpConn::cycle()
 {
     srs_error_t err = srs_success;
@@ -1410,8 +1381,6 @@ srs_error_t SrsRtmpConn::cycle()
 
     stat_->kbps_add_delta(get_id().c_str(), delta_);
     stat_->on_disconnect(get_id().c_str(), err);
-
-    manager_->remove(this);
 
     if (err == srs_success) {
         srs_trace("client finished.");
@@ -1437,6 +1406,11 @@ srs_error_t SrsRtmpConn::cycle()
     return srs_success;
 }
 
+void SrsRtmpConn::on_executor_done(ISrsInterruptable *executor)
+{
+    owner_coroutine_ = NULL;
+}
+
 string SrsRtmpConn::remote_ip()
 {
     return ip_;
@@ -1444,10 +1418,11 @@ string SrsRtmpConn::remote_ip()
 
 const SrsContextId &SrsRtmpConn::get_id()
 {
-    return trd_->cid();
+    return cid_;
 }
 
 void SrsRtmpConn::expire()
 {
-    trd_->interrupt();
+    if (owner_coroutine_)
+        owner_coroutine_->interrupt();
 }

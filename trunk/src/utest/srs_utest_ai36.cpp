@@ -1063,7 +1063,7 @@ VOID TEST(ServerCycleTest, DoCycleEndsAtQuitSignalOrError)
     server->config_ = NULL;
 }
 
-// Every kind of connection in the manager adds its traffic to the statistic.
+// Every kind of connection in the manager adds its traffic to the statistic, except WebRTC over TCP, whose session does.
 VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
 {
     MockConnectionManagerForResampleKbps conn_manager;
@@ -1081,6 +1081,8 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
     httpx->assemble();
     SrsRtcTcpConn *tcp = new SrsRtcTcpConn(new SrsTcpConnection(NULL), "127.0.0.1", 8000);
     tcp->assemble();
+    SrsSharedResource<ISrsRtcTcpConn> *tcp_wrapper = new SrsSharedResource<ISrsRtcTcpConn>(tcp);
+    SrsExecutorCoroutine *tcp_executor = new SrsExecutorCoroutine(&conn_manager, tcp_wrapper, tcp, tcp);
     SrsMpegtsSrtConn *srt = new SrsMpegtsSrtConn(&conn_manager, srs_srt_socket_invalid(), "127.0.0.1", 10080);
     srt->assemble();
     SrsAppFactory factory;
@@ -1090,7 +1092,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
     vector<ISrsResource *> conns;
     conns.push_back(executor);
     conns.push_back(httpx);
-    conns.push_back(tcp);
+    conns.push_back(tcp_executor);
     conns.push_back(srt);
     conns.push_back(dynamic_cast<SrsRtcConnection *>(rtc));
 #ifdef SRS_RTSP
@@ -1101,7 +1103,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
     conn_manager.connections_ = conns;
 
     server->resample_kbps();
-    EXPECT_EQ((int)conns.size(), stat.kbps_add_delta_count_);
+    EXPECT_EQ((int)conns.size() - 1, stat.kbps_add_delta_count_);
     EXPECT_EQ(1, stat.kbps_sample_count_);
 
     conn_manager.connections_.clear();
@@ -1110,6 +1112,7 @@ VOID TEST(ServerResampleKbpsTest, AddsDeltaOfEachConnectionKind)
         srs_freep(c);
     }
     srs_freep(rtmp);
+    srs_freep(tcp_wrapper);
 
     server->conn_manager_ = NULL;
     server->stat_ = NULL;
@@ -1281,7 +1284,7 @@ public:
     }
 };
 
-VOID TEST(ServerTcpClientTest, RtmpCoroutineStartFails_ConnectionLeavesManager)
+static void ai36_start_fails(bool webrtc)
 {
     srs_error_t err;
 
@@ -1293,7 +1296,11 @@ VOID TEST(ServerTcpClientTest, RtmpCoroutineStartFails_ConnectionLeavesManager)
     server->assemble();
     server->conn_manager_ = &manager;
 
-    MockServerTcpAcceptor acceptor(server.get(), server->rtmp_listener_);
+    ISrsListener *as = server->rtmp_listener_;
+    if (webrtc) {
+        as = server->webrtc_listener_;
+    }
+    MockServerTcpAcceptor acceptor(server.get(), as);
     SrsUniquePtr<SrsTcpListener> listener(new SrsTcpListener(&acceptor));
 
     MockAppFactoryForRtmpConn factory;
@@ -1313,8 +1320,34 @@ VOID TEST(ServerTcpClientTest, RtmpCoroutineStartFails_ConnectionLeavesManager)
     server->conn_manager_ = NULL;
 }
 
-// A WebRTC over TCP client runs in an executor of its own, not in the manager.
-VOID TEST(ServerTcpClientTest, WebrtcListenerRunsConnectionInExecutor)
+VOID TEST(ServerTcpClientTest, RtmpCoroutineStartFails_ConnectionLeavesManager)
+{
+    ai36_start_fails(false);
+}
+
+VOID TEST(ServerTcpClientTest, WebrtcCoroutineStartFails_ConnectionLeavesManager)
+{
+    ai36_start_fails(true);
+}
+
+// The TCP connection of a WebRTC client that the manager holds, or NULL.
+static SrsRtcTcpConn *ai36_managed_rtc_tcp(SrsResourceManager *manager)
+{
+    for (int i = 0; i < (int)manager->size(); i++) {
+        SrsExecutorCoroutine *executor = dynamic_cast<SrsExecutorCoroutine *>(manager->at(i));
+        if (!executor) {
+            continue;
+        }
+
+        SrsSharedResource<ISrsRtcTcpConn> *conn = dynamic_cast<SrsSharedResource<ISrsRtcTcpConn> *>(executor->resource());
+        if (conn) {
+            return dynamic_cast<SrsRtcTcpConn *>(conn->get());
+        }
+    }
+    return NULL;
+}
+
+VOID TEST(ServerTcpClientTest, WebrtcListenerConnection_ManagedUntilClientLeaves)
 {
     srs_error_t err;
 
@@ -1334,11 +1367,46 @@ VOID TEST(ServerTcpClientTest, WebrtcListenerRunsConnectionInExecutor)
 
     EXPECT_TRUE(acceptor.accepted_);
     EXPECT_STREQ("", acceptor.error_.c_str());
-    EXPECT_EQ(0, (int)manager.size());
+    EXPECT_EQ(1, (int)manager.size());
+    EXPECT_TRUE(ai36_managed_rtc_tcp(&manager) != NULL);
+    server->resample_kbps();
 
     ai36_close_clients(&manager, clients);
-    // Let the executor see the client is gone and free its connection.
-    srs_usleep(100 * SRS_UTIME_MILLISECONDS);
+    EXPECT_TRUE(manager.empty());
+
+    server->conn_manager_ = NULL;
+}
+
+// On the port shared with HTTP, the header of a framed STUN binding request tells a WebRTC client.
+VOID TEST(ServerTcpClientTest, SharedPortWebrtcConnection_ManagedUntilClientLeaves)
+{
+    srs_error_t err;
+
+    SrsResourceManager manager("utest-ai36-shared-webrtc");
+    manager.assemble();
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsUniquePtr<SrsServer> server(new SrsServer());
+    server->assemble();
+    server->conn_manager_ = &manager;
+    server->reuse_rtc_over_server_ = true;
+
+    MockServerTcpAcceptor acceptor(server.get(), server->http_listener_);
+    SrsUniquePtr<SrsTcpListener> listener(new SrsTcpListener(&acceptor));
+    vector<SrsTcpConnection *> clients;
+    clients.push_back(ai36_accept_client(&acceptor, listener.get()));
+    ASSERT_TRUE(clients[0] != NULL);
+
+    uint8_t stun[2 + 20] = {0x00, 0x6c, 0x00, 0x01, 0x00, 0x58, 0x21, 0x12, 0xa4, 0x42};
+    HELPER_EXPECT_SUCCESS(clients[0]->write(stun, sizeof(stun), NULL));
+    for (int i = 0; i < 100 && (!ai36_managed_rtc_tcp(&manager) || manager.size() > 1); i++) {
+        srs_usleep(10 * SRS_UTIME_MILLISECONDS);
+    }
+    EXPECT_EQ(1, (int)manager.size());
+    EXPECT_TRUE(ai36_managed_rtc_tcp(&manager) != NULL);
+
+    ai36_close_clients(&manager, clients);
+    EXPECT_TRUE(manager.empty());
 
     server->conn_manager_ = NULL;
 }

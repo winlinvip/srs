@@ -1181,9 +1181,8 @@ void SrsServer::resample_kbps()
         }
 #endif
 
-        SrsRtcTcpConn *tcp = dynamic_cast<SrsRtcTcpConn *>(c);
+        SrsSharedResource<ISrsRtcTcpConn> *tcp = dynamic_cast<SrsSharedResource<ISrsRtcTcpConn> *>(c);
         if (tcp) {
-            stat_->kbps_add_delta(c->get_id().c_str(), tcp->delta());
             continue;
         }
 
@@ -1465,8 +1464,6 @@ srs_error_t SrsServer::do_on_tcp_client(ISrsListener *listener, srs_netfd_t &stf
         return srs_error_new(ERROR_SYSTEM_PID_SET_FILE_INFO, "set cloexec fd=%d", fd);
     }
 
-    ISrsResource *resource = NULL;
-
     // Creating the objects below may change the context id.
     SrsContextRestore(_srs_context->get_id());
 
@@ -1489,49 +1486,53 @@ srs_error_t SrsServer::do_on_tcp_client(ISrsListener *listener, srs_netfd_t &stf
         return err;
     }
 
-    if (!resource) {
-        if (listener == rtmp_listener_ || listener == rtmps_listener_) {
-            ISrsRtmpTransport *transport = listener == rtmps_listener_ ? new SrsRtmpsTransport(stfd2) : new SrsRtmpTransport(stfd2);
-            SrsRtmpConn *conn = new SrsRtmpConn(transport, ip, port);
-            conn->assemble();
+    ISrsResource *resource = NULL;
+    if (listener == rtmp_listener_ || listener == rtmps_listener_) {
+        ISrsRtmpTransport *transport = listener == rtmps_listener_ ? new SrsRtmpsTransport(stfd2) : new SrsRtmpTransport(stfd2);
+        SrsRtmpConn *conn = new SrsRtmpConn(transport, ip, port);
+        conn->assemble();
 
-            SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, conn, conn, conn);
-            executor->assemble();
-            conn->setup_owner(executor);
-            resource = executor;
-        } else if (listener == api_listener_ || listener == apis_listener_) {
-            string key = listener == apis_listener_ ? config_->get_https_api_ssl_key() : "";
-            string cert = listener == apis_listener_ ? config_->get_https_api_ssl_cert() : "";
-            SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_api_mux_, ip, port, key, cert);
-            conn->set_api_listener(true);
-            conn->assemble();
-            resource = conn;
-        } else if (listener == http_listener_ || listener == https_listener_) {
-            string key = listener == https_listener_ ? config_->get_https_stream_ssl_key() : "";
-            string cert = listener == https_listener_ ? config_->get_https_stream_ssl_cert() : "";
-            SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_server_, ip, port, key, cert);
-            conn->assemble();
-            resource = conn;
-        } else if (listener == webrtc_listener_) {
-            SrsRtcTcpConn *conn = new SrsRtcTcpConn(new SrsTcpConnection(stfd2), ip, port);
-            conn->assemble();
-            resource = conn;
+        SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, conn, conn, conn);
+        executor->assemble();
+        conn->setup_owner(executor);
+        resource = executor;
+    } else if (listener == api_listener_ || listener == apis_listener_) {
+        string key = listener == apis_listener_ ? config_->get_https_api_ssl_key() : "";
+        string cert = listener == apis_listener_ ? config_->get_https_api_ssl_cert() : "";
+        SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_api_mux_, ip, port, key, cert);
+        conn->set_api_listener(true);
+        conn->assemble();
+        resource = conn;
+    } else if (listener == http_listener_ || listener == https_listener_) {
+        string key = listener == https_listener_ ? config_->get_https_stream_ssl_key() : "";
+        string cert = listener == https_listener_ ? config_->get_https_stream_ssl_cert() : "";
+        SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_server_, ip, port, key, cert);
+        conn->assemble();
+        resource = conn;
+    } else if (listener == webrtc_listener_) {
+        SrsRtcTcpConn *conn = new SrsRtcTcpConn(new SrsTcpConnection(stfd2), ip, port);
+        conn->assemble();
+
+        SrsSharedResource<ISrsRtcTcpConn> *wrapper = new SrsSharedResource<ISrsRtcTcpConn>(conn);
+        SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, wrapper, conn, conn);
+        executor->assemble();
+        conn->setup_owner(wrapper, executor, executor);
+        resource = executor;
 #ifdef SRS_RTSP
-        } else if (listener == rtsp_listener_) {
-            SrsRtspConnection *conn = new SrsRtspConnection(conn_manager_, new SrsTcpConnection(stfd2), ip, port);
-            conn->assemble();
-            resource = conn;
+    } else if (listener == rtsp_listener_) {
+        SrsRtspConnection *conn = new SrsRtspConnection(conn_manager_, new SrsTcpConnection(stfd2), ip, port);
+        conn->assemble();
+        resource = conn;
 #endif
-        } else if (listener == exporter_listener_) {
-            // TODO: FIXME: Maybe should support https metrics.
-            SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_api_mux_, ip, port, "", "");
-            conn->assemble();
-            resource = conn;
-        } else {
-            srs_close_stfd(stfd2);
-            srs_warn("Close for invalid fd=%d, ip=%s:%d", fd, ip.c_str(), port);
-            return err;
-        }
+    } else if (listener == exporter_listener_) {
+        // TODO: FIXME: Maybe should support https metrics.
+        SrsHttpxConn *conn = new SrsHttpxConn(conn_manager_, new SrsTcpConnection(stfd2), http_api_mux_, ip, port, "", "");
+        conn->assemble();
+        resource = conn;
+    } else {
+        srs_close_stfd(stfd2);
+        srs_warn("Close for invalid fd=%d, ip=%s:%d", fd, ip.c_str(), port);
+        return err;
     }
 
     return start_resource(resource);
@@ -1569,7 +1570,12 @@ srs_error_t SrsServer::on_peeked_client(ISrsListener *listener, srs_netfd_t stfd
     if (nn == 10 && b[0] == 0 && b[2] == 0 && b[3] == 1 && b[1] - b[5] == 20 && b[6] == 0x21 && b[7] == 0x12 && b[8] == 0xa4 && b[9] == 0x42) {
         SrsRtcTcpConn *conn = new SrsRtcTcpConn(io, ip, port);
         conn->assemble();
-        resource = conn;
+
+        SrsSharedResource<ISrsRtcTcpConn> *wrapper = new SrsSharedResource<ISrsRtcTcpConn>(conn);
+        SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, wrapper, conn, conn);
+        executor->assemble();
+        conn->setup_owner(wrapper, executor, executor);
+        resource = executor;
     } else {
         string key = listener == https_listener_ ? config_->get_https_stream_ssl_key() : "";
         string cert = listener == https_listener_ ? config_->get_https_stream_ssl_cert() : "";
@@ -1584,19 +1590,6 @@ srs_error_t SrsServer::on_peeked_client(ISrsListener *listener, srs_netfd_t stfd
 srs_error_t SrsServer::start_resource(ISrsResource *resource)
 {
     srs_error_t err = srs_success;
-
-    SrsRtcTcpConn *raw_conn = dynamic_cast<SrsRtcTcpConn *>(resource);
-    if (raw_conn) {
-        SrsSharedResource<ISrsRtcTcpConn> *conn = new SrsSharedResource<ISrsRtcTcpConn>(raw_conn);
-        SrsExecutorCoroutine *executor = new SrsExecutorCoroutine(conn_manager_, conn, raw_conn, raw_conn);
-        executor->assemble();
-        raw_conn->setup_owner(conn, executor, executor);
-        if ((err = executor->start()) != srs_success) {
-            srs_freep(executor);
-            return srs_error_wrap(err, "start executor");
-        }
-        return err;
-    }
 
     srs_assert(resource);
     conn_manager_->add(resource);

@@ -3076,7 +3076,7 @@ VOID TEST(MemoryAuditTest, SrsRtcTcpConn_ClosedBeforeDtlsWhileOtherSendWaits)
     SrsRtcTcpNetwork *network = dynamic_cast<SrsRtcTcpNetwork *>(session->tcp());
     ASSERT_TRUE(network != NULL);
 
-    // The TCP conn, its shared wrapper and its executor coroutine, as SrsServer::start_resource makes them.
+    // The TCP conn, its shared wrapper and its executor coroutine, as SrsServer::do_on_tcp_client makes them.
     MockAppStatistic stat;
     SrsRtcTcpConn *conn = new SrsRtcTcpConn(new SrsTcpConnection(sfd), "127.0.0.1", port);
     conn->assemble();

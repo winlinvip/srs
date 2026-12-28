@@ -54,7 +54,9 @@ const (
 const srtBackupBug = "F14 a backup SRT group that loses and gets back its active link hands SRS old messages for new ones"
 
 // srtRejectGroup is libsrt's SRT_REJ_GROUP, the reason a listener without
-// group connections gives a group caller.
+// group connections gives a group caller. With a listen callback, as SRS has,
+// libsrt 1.5.6 refuses the group before it sets the reason, so the caller
+// finds the connection broken, with no reason.
 const srtRejectGroup = 1015
 
 // srtBondConfig is the config of the bonding servers: the impaired cases'
@@ -92,8 +94,9 @@ func TestSrt_Bonding(t *testing.T) {
 			if conn != nil {
 				conn.Close()
 			}
+			c.Check(err != nil && ctx.Err() == nil, "dial: %v, want the group refused at once", err)
 			var rej *srt.RejectError
-			if c.Check(errors.As(err, &rej), "dial: %v, want the group refused", err) {
+			if errors.As(err, &rej) {
 				c.CheckEqual(rej.Reason, srtRejectGroup, "reject reason")
 			}
 			c.CheckEqual(len(off.Hooks.Requests(mock.Match{Stream: stream})), 0, "hooks of the refused group")

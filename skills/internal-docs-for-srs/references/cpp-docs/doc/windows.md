@@ -56,8 +56,8 @@ clients come from.
 The Windows build is a CMake build, `trunk/cmake/windows/CMakeLists.txt`, that reads the same source
 lists as `./configure` (`trunk/auto/module_files.sh`). The libraries come from:
 
-* vcpkg, with the versions pinned in `trunk/vcpkg.json`: OpenSSL 3, libsrtp, libsrt, Opus and
-  googletest.
+* vcpkg, with the versions pinned in `trunk/vcpkg.json`: OpenSSL 3, libsrtp, libsrt with
+  bonding, Opus and googletest.
 * MSYS2, which builds the bundled FFmpeg (`trunk/3rdparty/ffmpeg-4-fit`) with the MSVC toolchain, for
   the AAC and Opus transcoding of WebRTC.
 * The bundled State Threads, built with GNU make.

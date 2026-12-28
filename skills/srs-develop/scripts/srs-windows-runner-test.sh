@@ -421,8 +421,8 @@ check "not in an SRS checkout: exit 3" '[[ $CODE == 3 ]] && out | grep -q "^SETU
 # that builds as C++14.
 MANIFEST=$CHECKOUT/trunk/vcpkg.json
 check "vcpkg.json: a pinned builtin-baseline" 'jq -e ".\"builtin-baseline\" | test(\"^[0-9a-f]{40}$\")" "$MANIFEST" >/dev/null'
-check "vcpkg.json: openssl, libsrtp with openssl, libsrt, opus and gtest" \
-  '[[ $(jq -r "[.dependencies[] | if type == \"string\" then . else .name + \"[\" + (.features | join(\",\")) + \"]\" end] | sort | join(\" \")" "$MANIFEST") == "gtest libsrt libsrtp[openssl] openssl opus" ]]'
+check "vcpkg.json: openssl, libsrtp with openssl, libsrt with bonding, opus and gtest" \
+  '[[ $(jq -r "[.dependencies[] | if type == \"string\" then . else .name + \"[\" + (.features | join(\",\")) + \"]\" end] | sort | join(\" \")" "$MANIFEST") == "gtest libsrt[bonding] libsrtp[openssl] openssl opus" ]]'
 check "vcpkg.json: gtest overridden to 1.16.0" '[[ $(jq -r ".overrides[] | select(.name == \"gtest\") | .version" "$MANIFEST") == 1.16.0 ]]'
 
 # The deps step installs the libraries by configuring the Windows CMake build, which runs vcpkg.
